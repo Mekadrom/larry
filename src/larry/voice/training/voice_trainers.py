@@ -488,5 +488,6 @@ class VocoderTrainer(VoiceTrainer[LarryVocoder, VocoderTrainerConfig, SpeechSour
             seed=viz.seed,
             world=viz.world,
             excitation=viz.excitation,
+            reference_metrics=viz.reference_metrics,
             intelligibility=self.make_intelligibility_probe(viz.intelligibility, WaveformCollator()),
         )

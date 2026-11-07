@@ -11,7 +11,7 @@ from larry.voice.config.data.voice_data_configs import (
     VocoderMixtureConfig,
 )
 from larry.voice.config.evaluation.evaluation_configs import IntelligibilityConfig, PretrainedVocoderConfig
-from larry.voice.config.preprocessing.voice_configs import ExcitationConfig, WorldConfig
+from larry.voice.config.preprocessing.voice_configs import ExcitationConfig, ReferenceMetricsConfig, WorldConfig
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -68,6 +68,7 @@ class VocoderVizConfig(SpeechGenerationVizConfig):
     step_sweep: list[int] = dataclasses.field(default_factory=lambda: [4, 8, 16, 32])
     world: WorldConfig = dataclasses.field(default_factory=WorldConfig)
     excitation: ExcitationConfig = dataclasses.field(default_factory=ExcitationConfig)
+    reference_metrics: ReferenceMetricsConfig = dataclasses.field(default_factory=ReferenceMetricsConfig)
 
 
 @dataclasses.dataclass(kw_only=True)

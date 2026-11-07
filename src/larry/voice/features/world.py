@@ -82,7 +82,9 @@ class WorldAnalyzer:
         both = real_voiced & fake_voiced
         if both.sum() >= 2:
             real_log, fake_log = np.log2(real_f0[both]), np.log2(fake_f0[both])
-            metrics["f0_rmse_cents"] = float(np.sqrt(np.mean((1200 * (fake_log - real_log)) ** 2)))
+            cents = 1200 * (fake_log - real_log)
+            metrics["f0_rmse_cents"] = float(np.sqrt(np.mean(cents ** 2)))
+            metrics["f0_median_cents"] = float(np.median(np.abs(cents)))
             if real_log.std() > 0 and fake_log.std() > 0:
                 metrics["f0_corr"] = float(np.corrcoef(real_log, fake_log)[0, 1])
 

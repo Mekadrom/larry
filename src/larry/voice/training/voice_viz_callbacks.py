@@ -12,8 +12,9 @@ from larry.common.model.masks import make_non_pad_mask
 from larry.common.training.viz_callbacks import pick_rows
 from larry.text.tokenizer.text_tokenizer import TextTokenizer
 from larry.voice.config.model.voice_model_configs import SpeechEncoderDecoderModelConfig
-from larry.voice.config.preprocessing.voice_configs import ExcitationConfig, WorldConfig
+from larry.voice.config.preprocessing.voice_configs import ExcitationConfig, ReferenceMetricsConfig, WorldConfig
 from larry.voice.data.dataloading.voice_dataloading import WaveformCollator
+from larry.voice.evaluation.reference_metrics import ReferenceMetrics
 from larry.voice.evaluation.vocoding import MelVocoder
 from larry.voice.features.excitation import ExcitationAnalyzer
 from larry.voice.features.world import WorldAnalyzer
@@ -441,6 +442,8 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
 
 
 class VocoderVizCallback(VoiceVizCallback):
+    PER_SOURCE_METRICS = (*ExcitationAnalyzer.METRICS, *ReferenceMetrics.METRICS, "f0_median_cents")
+
     def __init__(
             self,
             trainer: trainers.TrainerBase[Any, Any, Any],
@@ -452,6 +455,7 @@ class VocoderVizCallback(VoiceVizCallback):
             seed: int = 0,
             world: WorldConfig | None = None,
             excitation: ExcitationConfig | None = None,
+            reference_metrics: ReferenceMetricsConfig | None = None,
             intelligibility: IntelligibilityProbe | None = None,
     ) -> None:
         super().__init__(trainer, viz_steps)
@@ -462,6 +466,7 @@ class VocoderVizCallback(VoiceVizCallback):
         self.seed = seed
         self.world = WorldAnalyzer(world or WorldConfig())
         self.excitation = ExcitationAnalyzer(excitation or ExcitationConfig())
+        self.reference_metrics = ReferenceMetrics(reference_metrics or ReferenceMetricsConfig())
         self.dataset = trainer.eval_loader.dataset
         self.rows = pick_rows(self.dataset.offsets, examples_per_source)
         self.reference_logged = False
@@ -520,7 +525,7 @@ class VocoderVizCallback(VoiceVizCallback):
             for name, value in scalars.items():
                 self.trainer.metrics.add_scalar(f"{tag}/{name}", value, step)
                 totals.setdefault(name, []).append(value)
-                if name in ExcitationAnalyzer.METRICS:
+                if name in self.PER_SOURCE_METRICS:
                     totals.setdefault(f"{name}/{self.source_name(item)}", []).append(value)
 
         for name, values in totals.items():
@@ -550,9 +555,10 @@ class VocoderVizCallback(VoiceVizCallback):
     def audio_scalars(self, real: torch.Tensor, fake: torch.Tensor) -> dict[str, float]:
         real_world = self.world.analyze(real)
         scalars = self.world.compare(real_world, self.world.analyze(fake))
-        return scalars | self.excitation.compare(
+        scalars |= self.excitation.compare(
             real.numpy(), fake.numpy(), real_world.voiced, self.world.config.hop_length
         )
+        return scalars | self.reference_metrics.compare(real, fake)
 
     @staticmethod
     def _mel_l1(

@@ -59,3 +59,15 @@ def test_normalized_log_f0_is_speaker_invariant() -> None:
     assert np.allclose(low, high, atol=1e-5)
     assert low[0] == low[4] == 0
     assert low[f0 > 0].mean() == pytest.approx(0.0, abs=1e-5)
+
+
+def test_median_f0_error_ignores_octave_glitches_that_dominate_the_rmse() -> None:
+    real = WorldFeatures(f0=np.full(100, 200.0, dtype=np.float32), aperiodicity=np.zeros((100, 8), dtype=np.float32))
+    fake_f0 = np.full(100, 200.0 * 2 ** (10 / 1200), dtype=np.float32)
+    fake_f0[:5] = 400.0
+    fake = WorldFeatures(f0=fake_f0, aperiodicity=np.zeros((100, 8), dtype=np.float32))
+
+    metrics = WorldAnalyzer.compare(real, fake)
+
+    assert metrics["f0_median_cents"] == pytest.approx(10, abs=0.01)
+    assert metrics["f0_rmse_cents"] > 250

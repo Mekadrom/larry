@@ -157,3 +157,13 @@ def test_viz_logs_excitation_metrics_per_clip_overall_and_per_source(monkeypatch
     assert metrics.scalars["viz/cpp_gap/a"] == pytest.approx(
         metrics.scalars["viz/cpp_generated/a"] - metrics.scalars["viz/cpp_real/a"]
     )
+
+
+def test_viz_logs_reference_metrics_overall_and_per_source() -> None:
+    callback, metrics = _callback()
+
+    callback.viz(10)
+
+    for name in ("m_stft", "lsd"):
+        assert {f"viz/0/a/{name}", f"viz/{name}", f"viz/{name}/a", f"viz/{name}/b"} <= set(metrics.scalars)
+        assert metrics.scalars[f"viz/{name}"] > 0

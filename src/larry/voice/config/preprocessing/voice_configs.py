@@ -60,6 +60,17 @@ class ExcitationConfig(SampleRateConfig):
 
 
 @dataclasses.dataclass(kw_only=True)
+class ReferenceMetricsConfig(SampleRateConfig):
+    stft_fft_sizes: list[int] = dataclasses.field(default_factory=lambda: [1024, 2048, 512])
+    stft_hop_sizes: list[int] = dataclasses.field(default_factory=lambda: [120, 240, 50])
+    stft_win_lengths: list[int] = dataclasses.field(default_factory=lambda: [600, 1200, 240])
+    stft_eps: float = 1e-8
+    lsd_n_fft: int = 512
+    lsd_hop_length: int = 256
+    lsd_eps: float = 1e-10
+
+
+@dataclasses.dataclass(kw_only=True)
 class TranscriptConfig(Config):
     """Configures a transcript parser."""
 
