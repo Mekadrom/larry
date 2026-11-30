@@ -1,3 +1,4 @@
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -83,8 +84,56 @@ def test_spectral_terms_are_weighted_by_t_to_the_configured_power() -> None:
     squared, _ = _terms(VocoderCriterionConfig(estimate_t_power=2.0), model)
 
     t = output.t
-    assert torch.allclose(squared["stft"].sums, flat["stft"].sums * t.square(), rtol=1e-4)
-    assert torch.allclose(squared["mel"].sums, flat["mel"].sums * t.square(), rtol=1e-4)
+    ratio = (
+        VocoderCriterion(VocoderCriterionConfig(estimate_t_power=2.0), TINY).estimate_t_scale
+        / VocoderCriterion(VocoderCriterionConfig(estimate_t_power=0.0), TINY).estimate_t_scale
+    )
+    assert torch.allclose(squared["stft"].sums, flat["stft"].sums * t.square() * ratio, rtol=1e-4)
+    assert torch.allclose(squared["mel"].sums, flat["mel"].sums * t.square() * ratio, rtol=1e-4)
+
+
+def _criterion(power: float, **sampling: object) -> VocoderCriterion:
+    return VocoderCriterion(VocoderCriterionConfig(estimate_t_power=power), dataclasses.replace(TINY, **sampling))
+
+
+@pytest.mark.parametrize("sampling", [
+    {"t_sampling": "logit_normal"},
+    {"t_sampling": "logit_normal", "t_mean": 0.5},
+    {"t_sampling": "uniform"},
+])
+def test_the_first_power_keeps_the_configured_aux_weights(sampling: dict[str, object]) -> None:
+    assert _criterion(1.0, **sampling).estimate_t_scale == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("power", [0.0, 2.0, 4.0, 8.0])
+def test_uniform_t_rescales_by_the_ratio_of_its_moments(power: float) -> None:
+    assert _criterion(power, t_sampling="uniform").estimate_t_scale == pytest.approx((power + 1) / 2)
+
+
+@pytest.mark.parametrize("sampling", [{}, {"t_mean": 0.5}, {"t_mean": -0.3, "t_std": 1.5}])
+@pytest.mark.parametrize("power", [2.0, 4.0, 8.0])
+def test_logit_normal_rescaling_matches_the_sampled_mean_weight(power: float, sampling: dict[str, float]) -> None:
+    model = LarryVocoder(dataclasses.replace(TINY, t_sampling="logit_normal", **sampling))
+    t = model.sample_t(2_000_000, torch.device("cpu"), torch.Generator().manual_seed(0)).double()
+
+    expected = float(t.mean() / t.pow(power).mean())
+
+    assert _criterion(power, t_sampling="logit_normal", **sampling).estimate_t_scale == pytest.approx(
+        expected, rel=5e-3
+    )
+
+
+def test_rescaling_keeps_the_mean_aux_weight_when_the_power_rises() -> None:
+    model = LarryVocoder(dataclasses.replace(TINY, t_sampling="logit_normal"))
+    t = model.sample_t(2_000_000, torch.device("cpu"), torch.Generator().manual_seed(1))
+    values = torch.ones_like(t)
+
+    base, raised = _criterion(1.0), _criterion(4.0)
+
+    assert raised.estimate_t_scale == pytest.approx(0.5006 / 0.1322, rel=1e-2)
+    assert float(raised.estimate_term(1.0, values, t).sums.mean()) == pytest.approx(
+        float(base.estimate_term(1.0, values, t).sums.mean()), rel=5e-3
+    )
 
 
 def test_multi_resolution_stft_loss_ignores_padding() -> None:

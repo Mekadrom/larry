@@ -31,3 +31,4 @@ class VocoderCriterionConfig(CriterionConfig):
     stft_fft_sizes: list[int] = dataclasses.field(default_factory=lambda: [512, 1024, 2048])
     stft_chunk_rows: int = 128
     estimate_t_power: float = 1.0
+    t_moment_quadrature_points: int = 64

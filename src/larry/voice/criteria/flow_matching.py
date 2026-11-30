@@ -1,7 +1,9 @@
 import contextlib
 import dataclasses
+import functools
 from typing import Any
 
+import numpy as np
 import torch
 
 from larry.common.criteria.criterion import LossTerm
@@ -59,6 +61,7 @@ class SpeechDecoderCriterion(ConditionalFlowMatchingCriterion[SpeechDecoderModel
 class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, VocoderCriterionConfig]):
     def __init__(self, config: VocoderCriterionConfig, model_config: LarryVocoderConfig) -> None:
         super().__init__(config)
+        self.model_config = model_config
         self.frontend = TTSLogMelFrontend(
             model_config.sample_rate, model_config.n_mels, model_config.n_fft, model_config.hop_length
         )
@@ -68,8 +71,20 @@ class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, Voco
     def gradients_for(weight: float) -> contextlib.AbstractContextManager[Any]:
         return contextlib.nullcontext() if weight != 0 else torch.no_grad()
 
+    def t_moment(self, power: float) -> float:
+        if self.model_config.t_sampling == "uniform":
+            return 1 / (power + 1)
+
+        nodes, weights = np.polynomial.hermite_e.hermegauss(self.config.t_moment_quadrature_points)
+        t = 1 / (1 + np.exp(-(self.model_config.t_mean + self.model_config.t_std * nodes)))
+        return float((weights * t ** power).sum() / weights.sum())
+
+    @functools.cached_property
+    def estimate_t_scale(self) -> float:
+        return self.t_moment(1.0) / self.t_moment(self.config.estimate_t_power)
+
     def estimate_term(self, weight: float, values: torch.Tensor, t: torch.Tensor) -> LossTerm:
-        weighted = values * t.to(values.dtype).pow(self.config.estimate_t_power)
+        weighted = values * t.to(values.dtype).pow(self.config.estimate_t_power) * self.estimate_t_scale
         return LossTerm(weight=weight, sums=weighted, counts=torch.ones_like(weighted))
 
     def stft_term(
