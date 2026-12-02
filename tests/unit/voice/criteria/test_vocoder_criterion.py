@@ -59,9 +59,9 @@ def test_spectral_terms_are_logged_without_gradients_at_zero_weight() -> None:
     torch.manual_seed(0)
     terms, _ = _terms(VocoderCriterionConfig(), LarryVocoder(TINY))
 
-    assert list(terms) == ["flow", "stft", "mel"]
-    assert terms["stft"].weight == terms["mel"].weight == 0.0
-    assert not terms["stft"].sums.requires_grad and not terms["mel"].sums.requires_grad
+    assert list(terms) == ["flow", "stft", "mel", "phase_ip", "phase_gd", "phase_iaf"]
+    assert all(terms[name].weight == 0.0 for name in list(terms)[1:])
+    assert not any(terms[name].sums.requires_grad for name in list(terms)[1:])
     assert all(torch.isfinite(term.value) and term.value > 0 for term in terms.values())
 
 
@@ -204,5 +204,31 @@ def test_trainer_augments_conditioning_only_in_training(training: bool) -> None:
     output = trainer._forward_pass({"waveforms": waveforms, "waveform_lengths": lengths})
 
     clean, _ = model.frontend(waveforms, lengths)
-    assert set(output.terms or {}) == {"flow", "stft", "mel"}
+    assert set(output.terms or {}) == {"flow", "stft", "mel", "phase_ip", "phase_gd", "phase_iaf"}
     assert torch.equal(seen[0], model.upsample_mels(clean, seen[0].shape[-1])) != training
+
+
+def test_the_one_step_spectral_estimate_is_what_gets_decoded() -> None:
+    torch.manual_seed(0)
+    model = LarryVocoder(TINY)
+    waveforms, lengths = _waveforms()
+
+    output = _output(model, waveforms, lengths)
+
+    assert torch.equal(output.spectra, model.codec.encode(waveforms))
+    assert torch.allclose(output.waveform_estimates, model.decode_spectra(output.spectral_estimates))
+
+
+@pytest.mark.parametrize("name", ["phase_ip", "phase_gd", "phase_iaf"])
+def test_each_weighted_phase_term_reaches_the_velocity_network_with_finite_gradients(name: str) -> None:
+    torch.manual_seed(0)
+    model = LarryVocoder(TINY)
+    torch.nn.init.normal_(model.backbone.out.weight, std=0.02)
+    weights = {"phase_ip_weight": 0.0, "phase_gd_weight": 0.0, "phase_iaf_weight": 0.0, f"{name}_weight": 1.0}
+    terms, _ = _terms(VocoderCriterionConfig(flow_weight=0.0, **weights), model)
+
+    terms[name].value.backward()
+
+    grad = model.backbone.out.weight.grad
+    assert grad is not None and torch.isfinite(grad).all() and grad.abs().sum() > 0
+    assert all(not terms[other].sums.requires_grad for other in ("phase_ip", "phase_gd", "phase_iaf") if other != name)

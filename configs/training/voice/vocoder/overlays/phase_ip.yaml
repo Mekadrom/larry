@@ -1,0 +1,4 @@
+trainer:
+  criterion:
+    estimate_t_power: 4
+    phase_ip_weight: 0.1

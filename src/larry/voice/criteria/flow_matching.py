@@ -11,7 +11,7 @@ from larry.common.criteria.flow_matching import ConditionalFlowMatchingCriterion
 from larry.common.model.masks import make_non_pad_mask
 from larry.voice.config.criterion.voice_criterion_configs import SpeechDecoderCriterionConfig, VocoderCriterionConfig
 from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
-from larry.voice.criteria.spectral import MultiResolutionSTFTLoss
+from larry.voice.criteria.spectral import MultiResolutionSTFTLoss, PhaseLoss
 from larry.voice.model.voice_models import LarryVocoderOutput, SpeechDecoderModelOutput
 from larry.voice.model.voice_modules import TTSLogMelFrontend
 
@@ -66,6 +66,7 @@ class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, Voco
             model_config.sample_rate, model_config.n_mels, model_config.n_fft, model_config.hop_length
         )
         self.stft = MultiResolutionSTFTLoss(config.stft_fft_sizes, chunk_rows=config.stft_chunk_rows)
+        self.phase = PhaseLoss(model_config.stft_alpha, model_config.stft_scale, config.phase_magnitude_power)
 
     @staticmethod
     def gradients_for(weight: float) -> contextlib.AbstractContextManager[Any]:
@@ -111,6 +112,21 @@ class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, Voco
 
         return self.estimate_term(self.config.mel_weight, values, model_output.t)
 
+    def phase_terms(self, model_output: LarryVocoderOutput) -> dict[str, LossTerm]:
+        measures = (
+            ("phase_ip", self.config.phase_ip_weight, self.phase.instantaneous_phase),
+            ("phase_gd", self.config.phase_gd_weight, self.phase.group_delay),
+            ("phase_iaf", self.config.phase_iaf_weight, self.phase.instantaneous_frequency),
+        )
+        terms = {}
+        for name, weight, measure in measures:
+            with self.gradients_for(weight), torch.autocast(model_output.spectra.device.type, enabled=False):
+                values = measure(model_output.spectral_estimates, model_output.spectra, model_output.mask)
+
+            terms[name] = self.estimate_term(weight, values, model_output.t)
+
+        return terms
+
     def loss_terms(
             self,
             model_output: LarryVocoderOutput,
@@ -127,4 +143,4 @@ class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, Voco
         if mels is not None and mel_lengths is not None:
             terms["mel"] = self.mel_term(model_output, mels, mel_lengths)
 
-        return terms
+        return terms | self.phase_terms(model_output)

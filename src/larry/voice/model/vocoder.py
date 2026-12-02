@@ -179,17 +179,27 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         mask = make_non_pad_mask(self.spec_lengths(mel_lengths, frames), frames).to(spec.dtype)
         xt, t, target = self.path(spec)
         pred = self.backbone(xt, t, self.upsample_mels(mels, frames), mask)
+        estimates = self.one_step_spectra(xt, t, pred)
         return LarryVocoderOutput(
             logits=pred,
             targets=target,
             mask=mask,
             t=t,
-            waveform_estimates=self.one_step_waveforms(xt, t, pred),
+            spectra=spec,
+            spectral_estimates=estimates,
+            waveform_estimates=self.decode_spectra(estimates),
         )
 
-    def one_step_waveforms(self, xt: torch.Tensor, t: torch.Tensor, velocity: torch.Tensor) -> torch.Tensor:
+    @staticmethod
+    def one_step_spectra(xt: torch.Tensor, t: torch.Tensor, velocity: torch.Tensor) -> torch.Tensor:
         with torch.autocast(device_type=xt.device.type, enabled=False):
-            spec = xt.float() + (1 - t.float()).view(-1, 1, 1) * velocity.float()
+            return xt.float() + (1 - t.float()).view(-1, 1, 1) * velocity.float()
+
+    def one_step_waveforms(self, xt: torch.Tensor, t: torch.Tensor, velocity: torch.Tensor) -> torch.Tensor:
+        return self.decode_spectra(self.one_step_spectra(xt, t, velocity))
+
+    def decode_spectra(self, spec: torch.Tensor) -> torch.Tensor:
+        with torch.autocast(device_type=spec.device.type, enabled=False):
             length = (spec.shape[-1] - 1) * self.config.stft_hop_length
             return torch.cat([
                 self.codec.decode(chunk, length) for chunk in spec.split(self.config.istft_chunk_rows)

@@ -41,6 +41,8 @@ class SpeechDecoderModelOutput(LarryFlowMatchingOutput, LarryModelOutput):
 @dataclasses.dataclass(kw_only=True)
 class LarryVocoderOutput(LarryFlowMatchingOutput):
     t: torch.Tensor
+    spectra: torch.Tensor
+    spectral_estimates: torch.Tensor
     waveform_estimates: torch.Tensor
 
 

@@ -1,0 +1,3 @@
+trainer:
+  criterion:
+    phase_magnitude_power: 0.0

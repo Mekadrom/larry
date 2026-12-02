@@ -32,3 +32,7 @@ class VocoderCriterionConfig(CriterionConfig):
     stft_chunk_rows: int = 128
     estimate_t_power: float = 1.0
     t_moment_quadrature_points: int = 64
+    phase_ip_weight: float = 0.0
+    phase_gd_weight: float = 0.0
+    phase_iaf_weight: float = 0.0
+    phase_magnitude_power: float = 1.0

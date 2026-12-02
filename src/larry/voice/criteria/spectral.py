@@ -1,3 +1,5 @@
+import math
+
 import torch
 from torch import nn
 
@@ -44,3 +46,52 @@ class MultiResolutionSTFTLoss(nn.Module):
             ]
             
         return torch.stack(losses).mean(dim=0)
+
+
+class PhaseLoss:
+    def __init__(self, alpha: float, scale: float, magnitude_power: float, eps: float = 1e-8) -> None:
+        self.alpha = alpha
+        self.scale = scale
+        self.magnitude_power = magnitude_power
+        self.eps = eps
+
+    @staticmethod
+    def complex_spectra(spec: torch.Tensor) -> torch.Tensor:
+        real, imag = spec.float().chunk(2, dim=1)
+        return torch.complex(real, imag)
+
+    @staticmethod
+    def anti_wrap(x: torch.Tensor) -> torch.Tensor:
+        return (x - 2 * math.pi * torch.round(x / (2 * math.pi))).abs()
+
+    def magnitude_weights(self, reference: torch.Tensor) -> torch.Tensor:
+        magnitude = (reference.abs() / self.scale).clamp(min=self.eps).pow(1 / self.alpha)
+        return magnitude.pow(self.magnitude_power)
+
+    def weighted_mean(self, distance: torch.Tensor, weights: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        weights = weights * mask.unsqueeze(1)
+        return (distance * weights).sum(dim=(1, 2)) / weights.sum(dim=(1, 2)).clamp(min=self.eps)
+
+    def instantaneous_phase(self, estimates: torch.Tensor, spectra: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        estimate, reference = self.complex_spectra(estimates), self.complex_spectra(spectra)
+        distance = self.anti_wrap(estimate.angle() - reference.angle())
+        return self.weighted_mean(distance, self.magnitude_weights(reference), mask)
+
+    def group_delay(self, estimates: torch.Tensor, spectra: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        estimate, reference = self.complex_spectra(estimates), self.complex_spectra(spectra)
+        distance = self.anti_wrap(estimate.angle().diff(dim=1) - reference.angle().diff(dim=1))
+        weights = self.magnitude_weights(reference)
+        return self.weighted_mean(distance, (weights[:, 1:] * weights[:, :-1]).sqrt(), mask)
+
+    def instantaneous_frequency(
+            self,
+            estimates: torch.Tensor,
+            spectra: torch.Tensor,
+            mask: torch.Tensor,
+    ) -> torch.Tensor:
+        estimate, reference = self.complex_spectra(estimates), self.complex_spectra(spectra)
+        distance = self.anti_wrap(estimate.angle().diff(dim=2) - reference.angle().diff(dim=2))
+        weights = self.magnitude_weights(reference)
+        return self.weighted_mean(
+            distance, (weights[..., 1:] * weights[..., :-1]).sqrt(), mask[:, 1:] * mask[:, :-1]
+        )
