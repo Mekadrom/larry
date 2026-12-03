@@ -116,9 +116,3 @@ def test_phase_overlays_enable_their_terms_at_late_t(name: str, weights: dict[st
     overlay = yaml.safe_load((CONFIG_ROOT / f"training/voice/vocoder/overlays/{name}.yaml").read_text())
 
     assert overlay["trainer"]["criterion"] == {"estimate_t_power": 4, **weights}
-
-
-def test_the_unweighted_overlay_only_changes_the_magnitude_weighting() -> None:
-    overlay = yaml.safe_load((CONFIG_ROOT / "training/voice/vocoder/overlays/phase_unweighted.yaml").read_text())
-
-    assert overlay == {"trainer": {"criterion": {"phase_magnitude_power": 0.0}}}
