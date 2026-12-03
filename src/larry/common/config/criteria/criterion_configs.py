@@ -1,4 +1,5 @@
 import dataclasses
+from typing import Literal
 
 from larry.common.config.config import Config
 
@@ -7,6 +8,16 @@ from larry.common.config.config import Config
 class CriterionConfig(Config):
     """Superclass for all criterion configs."""
 
+
+
+@dataclasses.dataclass(kw_only=True)
+class AdversarialCriterionConfig(CriterionConfig):
+    adversarial_weight: float = 0.0
+    adversarial_start_step: int = 0
+    adversarial_warmup_steps: int = 0
+    discriminator_weight: float = 1.0
+    feature_matching_weight: float = 0.0
+    gan_loss: Literal["hinge", "least_squares"] = "hinge"
 
 
 @dataclasses.dataclass(kw_only=True)

@@ -1,0 +1,13 @@
+model:
+  discriminator: {}
+trainer:
+  discriminator_lr: 0.0002
+  discriminator_betas: [0.8, 0.99]
+  discriminator_weight_decay: 0.01
+  criterion:
+    gan_loss: least_squares
+    adversarial_weight: 0.1
+    feature_matching_weight: 0.2
+    discriminator_weight: 1.0
+    adversarial_start_step: 25000
+    adversarial_warmup_steps: 5000

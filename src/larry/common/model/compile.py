@@ -5,6 +5,7 @@ import torch._dynamo
 from torch import nn
 
 from larry.common.config.training.trainer_configs import CompileConfig
+from larry.common.model.adversarial import AdversarialHead
 
 
 class ModelCompiler:
@@ -15,8 +16,11 @@ class ModelCompiler:
     def repeated_blocks(model: nn.Module) -> list[nn.Module]:
         selected: dict[str, nn.Module] = {}
         seen: set[int] = set()
+        adversarial = AdversarialHead.prefixes(model)
         for name, module in model.named_modules():
-            if not isinstance(module, nn.ModuleList):
+            if not isinstance(module, nn.ModuleList) or any(
+                    name == prefix or name.startswith(f"{prefix}.") or not prefix for prefix in adversarial
+            ):
                 continue
 
             for index, block in enumerate(module):

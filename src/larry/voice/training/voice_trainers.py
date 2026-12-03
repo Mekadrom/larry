@@ -466,13 +466,23 @@ class VocoderTrainer(VoiceTrainer[LarryVocoder, VocoderTrainerConfig, SpeechSour
         mels, mel_lengths = model.frontend(waveforms, waveform_lengths)
         spec = model.codec.encode(waveforms)
         conditioning = self.mel_augmenter(mels) if self.model.training else mels
-        output = self.model(spec, conditioning, mel_lengths)
-        terms = self.criterion.loss_terms(
+        step = self.train_state.global_step
+        criterion = cast(VocoderCriterion, self.criterion)
+        output = self.model(
+            spec,
+            conditioning,
+            mel_lengths,
+            waveforms=waveforms,
+            waveform_lengths=waveform_lengths,
+            adversarial_gradients=criterion.adversarial_weight(step) != 0,
+        )
+        terms = criterion.loss_terms(
             output,
             waveforms=waveforms,
             waveform_lengths=waveform_lengths,
             mels=mels,
             mel_lengths=mel_lengths,
+            step=step,
         )
         return self.step_output(output, terms)
 

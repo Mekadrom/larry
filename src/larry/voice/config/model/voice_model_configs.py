@@ -2,6 +2,7 @@ import dataclasses
 import math
 from typing import Literal
 
+from larry.common.config.config import Config
 from larry.common.config.model.model_configs import (
     FlowMatchingConfig,
     LarryConditionalEncoderBlockModuleConfig,
@@ -107,6 +108,46 @@ class SpeechDecoderModelConfig(
 
 
 @dataclasses.dataclass(kw_only=True)
+class MultiPeriodDiscriminatorConfig(Config):
+    periods: list[int] = dataclasses.field(default_factory=lambda: [2, 3, 5, 7, 11])
+    channels: list[int] = dataclasses.field(default_factory=lambda: [32, 128, 512, 1024, 1024])
+    kernel_size: int = 5
+    stride: int = 3
+
+
+@dataclasses.dataclass(kw_only=True)
+class ComplexMultiResolutionDiscriminatorConfig(Config):
+    window_lengths: list[int] = dataclasses.field(default_factory=lambda: [1024, 512, 256])
+    hop_fraction: float = 0.25
+    bands: list[list[float]] = dataclasses.field(
+        default_factory=lambda: [[0.0, 0.1], [0.1, 0.25], [0.25, 0.5], [0.5, 0.75], [0.75, 1.0]]
+    )
+    channels: int = 32
+
+
+@dataclasses.dataclass(kw_only=True)
+class VocoderDiscriminatorConfig(Config):
+    multi_period: MultiPeriodDiscriminatorConfig | None = dataclasses.field(
+        default_factory=MultiPeriodDiscriminatorConfig
+    )
+    complex_resolution: ComplexMultiResolutionDiscriminatorConfig | None = dataclasses.field(
+        default_factory=ComplexMultiResolutionDiscriminatorConfig
+    )
+    rows: int = 64
+    segment_samples: int = 16384
+
+    def __post_init__(self) -> None:
+        if isinstance(self.multi_period, dict):
+            self.multi_period = MultiPeriodDiscriminatorConfig(**self.multi_period)
+
+        if isinstance(self.complex_resolution, dict):
+            self.complex_resolution = ComplexMultiResolutionDiscriminatorConfig(**self.complex_resolution)
+
+        if self.multi_period is None and self.complex_resolution is None:
+            raise ValueError("a vocoder discriminator needs at least one of multi_period or complex_resolution")
+
+
+@dataclasses.dataclass(kw_only=True)
 class LarryVocoderConfig(VoiceModelConfig, FlowMatchingConfig):
     """Configures ``LarryVocoder`` models."""
 
@@ -122,3 +163,8 @@ class LarryVocoderConfig(VoiceModelConfig, FlowMatchingConfig):
     stft_scale: float = 1.0
     istft_chunk_rows: int = 128
     xt_shortcut: bool = False
+    discriminator: VocoderDiscriminatorConfig | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.discriminator, dict):
+            self.discriminator = VocoderDiscriminatorConfig(**self.discriminator)

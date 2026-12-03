@@ -1,0 +1,3 @@
+trainer:
+  criterion:
+    adversarial_start_step: 0

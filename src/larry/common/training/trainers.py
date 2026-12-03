@@ -33,6 +33,7 @@ from larry.common.criteria.criterion import LossTerm, weighted_total
 from larry.common.data.dataloading.indexed_dataset import IndexedDataset, load_index, load_source
 from larry.common.data.dataloading.samplers import ResumableBatchSampler
 from larry.common.metrics.metrics import MetricDict, Metrics, ScalarMetricEntry
+from larry.common.model.adversarial import AdversarialHead
 from larry.common.model.compile import ModelCompiler
 from larry.common.model.flow import ConditionalFlowMatching
 from larry.common.model.model import LarryModelOutput
@@ -262,8 +263,28 @@ D: Dataset = Dataset,
 
         Configuring for Muon still creates an AdamW optimizer for non-matrix parameters.
         """
-        trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+        discriminators = self.discriminator_parameters(model)
+        adversarial = {id(p) for p in discriminators}
+        trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad and id(p) not in adversarial]
+        optimizers = self.make_generator_optimizers(model, trainable)
+        if discriminators:
+            optimizers.append(self.make_discriminator_optimizer(discriminators))
 
+        return optimizers
+
+    @staticmethod
+    def discriminator_parameters(model: nn.Module) -> list[nn.Parameter]:
+        heads = [module for module in model.modules() if isinstance(module, AdversarialHead)]
+        return [p for head in heads for p in head.parameters() if p.requires_grad]
+
+    def make_discriminator_optimizer(self, parameters: list[nn.Parameter]) -> Optimizer:
+        config = self.config
+        lr = config.lr if config.discriminator_lr is None else config.discriminator_lr
+        betas = config.adamw_betas if config.discriminator_betas is None else config.discriminator_betas
+        decay = config.weight_decay if config.discriminator_weight_decay is None else config.discriminator_weight_decay
+        return AdamW(parameters, lr=lr, betas=betas, weight_decay=decay)
+
+    def make_generator_optimizers(self, model: nn.Module, trainable: list[tuple[str, nn.Parameter]]) -> list[Optimizer]:
         if self.config.optimizer_name == "muon":
             excluded = set(self.muon_excluded_names(model))
             missing = excluded - {n for n, _ in model.named_parameters()}
@@ -634,18 +655,32 @@ D: Dataset = Dataset,
             self.metrics.add_grad_norms(self.model, self.train_state.global_step, per_param_scalars=True)
 
         if self.config.max_grad_norm is not None:
-            total = self.accelerator.clip_grad_norm_(self.model.parameters(), self.config.max_grad_norm)
-            if total is not None and self.train_state.global_step % self.config.logging_steps == 0:
-                total_norm = float(total)
-                stats = MetricDict()
-                stats.add_metrics([
-                    ScalarMetricEntry(tag="grad_norm/total_unclipped", scalar=total_norm),
-                    ScalarMetricEntry(
-                        tag="grad_norm/clip_coef",
-                        scalar=min(1.0, self.config.max_grad_norm / (total_norm + 1e-6))
-                    ),
-                ])
+            stats = MetricDict()
+            for index, ((norm_tag, coef_tag), parameters) in enumerate(self.clipping_groups()):
+                if index == 0:
+                    total = self.accelerator.clip_grad_norm_(parameters, self.config.max_grad_norm)
+                else:
+                    total = torch.nn.utils.clip_grad_norm_(parameters, self.config.max_grad_norm)
+                if total is not None and self.train_state.global_step % self.config.logging_steps == 0:
+                    total_norm = float(total)
+                    stats.add_metrics([
+                        ScalarMetricEntry(tag=norm_tag, scalar=total_norm),
+                        ScalarMetricEntry(tag=coef_tag, scalar=min(1.0, self.config.max_grad_norm / (total_norm + 1e-6))),
+                    ])
         return stats
+
+    def clipping_groups(self) -> list[tuple[tuple[str, str], list[nn.Parameter]]]:
+        generator_tags = ("grad_norm/total_unclipped", "grad_norm/clip_coef")
+        discriminators = self.discriminator_parameters(self.model)
+        if not discriminators:
+            return [(generator_tags, list(self.model.parameters()))]
+
+        adversarial = {id(p) for p in discriminators}
+        generator = [p for p in self.model.parameters() if id(p) not in adversarial]
+        return [
+            (generator_tags, generator),
+            (("grad_norm/discriminator_unclipped", "grad_norm/discriminator_clip_coef"), discriminators),
+        ]
 
     def save(self, step: int) -> None:
         """Saves the model and train state to file as a checkpoint."""

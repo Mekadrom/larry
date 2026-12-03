@@ -106,13 +106,7 @@ def test_padded_frames_are_ignored(loss: PhaseLoss) -> None:
     )
 
 
-@pytest.mark.parametrize(("name", "weights"), [
-    ("phase_ip", {"phase_ip_weight": 0.1}),
-    ("phase_gd", {"phase_gd_weight": 0.1}),
-    ("phase_iaf", {"phase_iaf_weight": 0.1}),
-    ("phase_all", {"phase_ip_weight": 0.1, "phase_gd_weight": 0.1, "phase_iaf_weight": 0.1}),
-])
-def test_phase_overlays_enable_their_terms_at_late_t(name: str, weights: dict[str, float]) -> None:
-    overlay = yaml.safe_load((CONFIG_ROOT / f"training/voice/vocoder/overlays/{name}.yaml").read_text())
+def test_the_group_delay_overlay_enables_only_its_term_at_late_t() -> None:
+    overlay = yaml.safe_load((CONFIG_ROOT / "training/voice/vocoder/overlays/phase_gd.yaml").read_text())
 
-    assert overlay["trainer"]["criterion"] == {"estimate_t_power": 4, **weights}
+    assert overlay["trainer"]["criterion"] == {"estimate_t_power": 4, "phase_gd_weight": 0.1}

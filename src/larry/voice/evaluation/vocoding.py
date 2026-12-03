@@ -23,7 +23,7 @@ class MelVocoder:
 
     @classmethod
     def from_config(cls, config: PretrainedVocoderConfig, device: torch.device) -> MelVocoder:
-        vocoder = load_pretrained(LarryVocoder, config.model_path, config.revision).to(device).eval()
+        vocoder = load_pretrained(LarryVocoder, config.model_path, config.revision).inference_model().to(device).eval()
         vocoder.requires_grad_(False)
         return cls(vocoder, config.steps, config.seed, config.sway_coefficient)
 

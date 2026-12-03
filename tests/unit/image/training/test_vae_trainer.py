@@ -74,7 +74,7 @@ def test_a_run_trains_the_vae_and_discriminator_and_logs_every_term(tmp_path: Pa
 
     model = trainer.accelerator.unwrap_model(trainer.model)
     changed = {name for name, p in model.named_parameters() if not torch.equal(before[name], p)}
-    for module in ("encoder", "decoder", "discriminator"):
+    for module in ("encoder", "decoder", "adversarial.discriminator"):
         assert any(name.startswith(module) for name in changed), module
 
     scalars = trainer.metrics.scalars

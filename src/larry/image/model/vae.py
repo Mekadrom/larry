@@ -4,8 +4,8 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import PyTorchModelHubMixin
 from torch import nn
-from torch.func import functional_call
 
+from larry.common.model.adversarial import AdversarialHead, AdversarialOutput, Discriminator, DiscriminatorOutput
 from larry.common.model.init import WeightInitializer
 from larry.common.model.model import LarryModelOutput
 from larry.image.config.model.image_model_configs import ImageVAEConfig, PatchDiscriminatorConfig
@@ -39,9 +39,7 @@ class ImageVAEOutput(LarryModelOutput):
     latents: torch.Tensor
     equivariant_reconstructions: torch.Tensor
     equivariant_targets: torch.Tensor
-    real_logits: torch.Tensor
-    fake_logits: torch.Tensor
-    generator_logits: torch.Tensor
+    adversarial: AdversarialOutput
 
     @property
     def reconstructions(self) -> torch.Tensor:
@@ -160,7 +158,7 @@ class VAEDecoder(nn.Module):
         return self.conv_out(F.silu(self.norm_out(h)))
 
 
-class PatchDiscriminator(nn.Module):
+class PatchDiscriminator(Discriminator):
     def __init__(self, in_channels: int, config: PatchDiscriminatorConfig) -> None:
         super().__init__()
         layers: list[nn.Module] = [
@@ -181,8 +179,15 @@ class PatchDiscriminator(nn.Module):
         layers.append(nn.Conv2d(channels, 1, 4, padding=1))
         self.layers = nn.Sequential(*layers)
 
-    def forward(self, images: torch.Tensor) -> torch.Tensor:
-        return self.layers(images)
+    def forward(self, images: torch.Tensor) -> DiscriminatorOutput:
+        features = []
+        h = images
+        for layer in self.layers:
+            h = layer(h)
+            if isinstance(layer, nn.LeakyReLU):
+                features.append(h)
+
+        return DiscriminatorOutput(logits=[h], features=[features])
 
 
 class ImageVAE(ImageModel[ImageVAEConfig], PyTorchModelHubMixin):
@@ -190,7 +195,7 @@ class ImageVAE(ImageModel[ImageVAEConfig], PyTorchModelHubMixin):
         super().__init__(config)
         self.encoder = VAEEncoder(config)
         self.decoder = VAEDecoder(config)
-        self.discriminator = PatchDiscriminator(config.in_channels, config.discriminator)
+        self.adversarial = AdversarialHead(PatchDiscriminator(config.in_channels, config.discriminator))
         self.init_weights()
 
     @torch.no_grad()
@@ -203,10 +208,6 @@ class ImageVAE(ImageModel[ImageVAEConfig], PyTorchModelHubMixin):
 
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
         return self.decoder(latents)
-
-    def frozen_discriminator(self, images: torch.Tensor) -> torch.Tensor:
-        parameters = {name: p.detach() for name, p in self.discriminator.named_parameters()}
-        return functional_call(self.discriminator, parameters, (images,))
 
     def forward(
             self,
@@ -226,9 +227,6 @@ class ImageVAE(ImageModel[ImageVAEConfig], PyTorchModelHubMixin):
 
         equivariant_targets = transform.apply(images, (size[0] * factor, size[1] * factor))
 
-        with torch.set_grad_enabled(adversarial_gradients and torch.is_grad_enabled()):
-            generator_logits = self.frozen_discriminator(reconstructions)
-
         return ImageVAEOutput(
             logits=reconstructions,
             mean=mean,
@@ -236,7 +234,5 @@ class ImageVAE(ImageModel[ImageVAEConfig], PyTorchModelHubMixin):
             latents=latents,
             equivariant_reconstructions=equivariant_reconstructions,
             equivariant_targets=equivariant_targets,
-            real_logits=self.discriminator(images),
-            fake_logits=self.discriminator(reconstructions.detach()),
-            generator_logits=generator_logits,
+            adversarial=self.adversarial(images, reconstructions, generator_gradients=adversarial_gradients),
         )

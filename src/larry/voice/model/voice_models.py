@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 import torch
 
+from larry.common.model.adversarial import AdversarialOutput
 from larry.common.model.flow import LarryFlowMatchingOutput
 from larry.common.model.model import LarryModelOutput
 from larry.common.training.training_model import LarryModel
@@ -44,6 +45,7 @@ class LarryVocoderOutput(LarryFlowMatchingOutput):
     spectra: torch.Tensor
     spectral_estimates: torch.Tensor
     waveform_estimates: torch.Tensor
+    adversarial: AdversarialOutput | None = None
 
 
 class VoiceModel[C: VoiceModelConfig = VoiceModelConfig](LarryModel[C], ABC):

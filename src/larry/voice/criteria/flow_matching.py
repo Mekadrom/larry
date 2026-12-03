@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from larry.common.criteria.adversarial import AdversarialTerms
 from larry.common.criteria.criterion import LossTerm
 from larry.common.criteria.flow_matching import ConditionalFlowMatchingCriterion
 from larry.common.model.masks import make_non_pad_mask
@@ -58,7 +59,7 @@ class SpeechDecoderCriterion(ConditionalFlowMatchingCriterion[SpeechDecoderModel
         return LossTerm(weight=self.config.f0_range_weight, sums=squared.sum(dim=1) * mask, counts=2 * mask)
 
 
-class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, VocoderCriterionConfig]):
+class VocoderCriterion(AdversarialTerms, ConditionalFlowMatchingCriterion[LarryVocoderOutput, VocoderCriterionConfig]):
     def __init__(self, config: VocoderCriterionConfig, model_config: LarryVocoderConfig) -> None:
         super().__init__(config)
         self.model_config = model_config
@@ -134,6 +135,7 @@ class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, Voco
             waveform_lengths: torch.Tensor | None = None,
             mels: torch.Tensor | None = None,
             mel_lengths: torch.Tensor | None = None,
+            step: int | None = None,
             **batch_kwargs: Any,
     ) -> dict[str, LossTerm]:
         terms = {"flow": dataclasses.replace(self.flow_term(model_output), weight=self.config.flow_weight)}
@@ -143,4 +145,8 @@ class VocoderCriterion(ConditionalFlowMatchingCriterion[LarryVocoderOutput, Voco
         if mels is not None and mel_lengths is not None:
             terms["mel"] = self.mel_term(model_output, mels, mel_lengths)
 
-        return terms | self.phase_terms(model_output)
+        terms |= self.phase_terms(model_output)
+        if model_output.adversarial is not None:
+            terms |= self.adversarial_terms(model_output.adversarial, step)
+
+        return terms

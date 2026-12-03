@@ -1,0 +1,3 @@
+trainer:
+  criterion:
+    gan_loss: hinge

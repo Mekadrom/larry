@@ -187,6 +187,7 @@ def _trainer(model: LarryVocoder, augment: MelAugmentConfig) -> VocoderTrainer:
         _config=SimpleNamespace(mel_augment=augment),
         criterion=VocoderCriterion(VocoderCriterionConfig(), model.config),
         accelerator=SimpleNamespace(device=torch.device("cpu"), unwrap_model=lambda m: m),
+        train_state=SimpleNamespace(global_step=0),
     )
 
 

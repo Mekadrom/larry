@@ -1,6 +1,6 @@
 import dataclasses
 
-from larry.common.config.criteria.criterion_configs import CriterionConfig
+from larry.common.config.criteria.criterion_configs import AdversarialCriterionConfig, CriterionConfig
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -24,7 +24,7 @@ class SpeechDecoderCriterionConfig(CriterionConfig):
 
 
 @dataclasses.dataclass(kw_only=True)
-class VocoderCriterionConfig(CriterionConfig):
+class VocoderCriterionConfig(AdversarialCriterionConfig):
     flow_weight: float = 1.0
     stft_weight: float = 0.0
     mel_weight: float = 0.0

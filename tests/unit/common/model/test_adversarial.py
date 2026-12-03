@@ -1,0 +1,190 @@
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch import nn
+
+from larry.common.config.criteria.criterion_configs import AdversarialCriterionConfig
+from larry.common.config.training.trainer_configs import CompileConfig
+from larry.common.criteria.adversarial import AdversarialLoss, AdversarialTerms
+from larry.common.model.adversarial import (
+    AdversarialHead,
+    AdversarialOutput,
+    Discriminator,
+    DiscriminatorOutput,
+    DiscriminatorSet,
+)
+from larry.common.model.compile import ModelCompiler
+from larry.common.training.trainers import LarryTrainer
+from tests.helpers.common import uninitialized
+
+
+class LinearDiscriminator(Discriminator):
+    def __init__(self, heads: int = 1) -> None:
+        super().__init__()
+        self.blocks = nn.ModuleList([nn.Linear(8, 4) for _ in range(heads)])
+        self.out = nn.Linear(4, 1)
+
+    def forward(self, x: torch.Tensor) -> DiscriminatorOutput:
+        features = [torch.relu(block(x)) for block in self.blocks]
+        return DiscriminatorOutput(logits=[self.out(f) for f in features], features=[[f] for f in features])
+
+
+def _output(real: list[float], fake: list[float], generator: list[float]) -> AdversarialOutput:
+    def side(values: list[float]) -> DiscriminatorOutput:
+        logits = torch.tensor(values).view(-1, 1)
+        return DiscriminatorOutput(logits=[logits], features=[[logits * 2]])
+
+    return AdversarialOutput(real=side(real), fake=side(fake), generator=side(generator))
+
+
+def test_the_generator_pass_trains_the_generator_but_never_the_discriminator() -> None:
+    torch.manual_seed(0)
+    head = AdversarialHead(LinearDiscriminator())
+    fake = torch.randn(3, 8, requires_grad=True)
+
+    output = head(torch.randn(3, 8), fake)
+    output.generator.logits[0].sum().backward()
+
+    assert all(p.grad is None for p in head.parameters())
+    assert fake.grad is not None and fake.grad.abs().sum() > 0
+
+
+def test_the_discriminator_pass_never_reaches_the_generator() -> None:
+    torch.manual_seed(0)
+    head = AdversarialHead(LinearDiscriminator())
+    fake = torch.randn(3, 8, requires_grad=True)
+
+    output = head(torch.randn(3, 8), fake)
+    (output.real.logits[0].sum() - output.fake.logits[0].sum()).backward()
+
+    assert fake.grad is None
+    assert all(p.grad is not None for p in head.parameters())
+
+
+def test_generator_gradients_can_be_switched_off() -> None:
+    head = AdversarialHead(LinearDiscriminator())
+
+    output = head(torch.randn(3, 8), torch.randn(3, 8, requires_grad=True), generator_gradients=False)
+
+    assert not output.generator.logits[0].requires_grad
+
+
+def test_a_discriminator_set_concatenates_every_head() -> None:
+    combined = DiscriminatorSet([LinearDiscriminator(2), LinearDiscriminator(1)])
+
+    output = combined(torch.randn(3, 8))
+
+    assert len(output.logits) == 3 and len(output.features) == 3
+
+
+@pytest.mark.parametrize(("gan_loss", "discriminator", "generator"), [
+    ("hinge", (0.5 * (0.0 + 2.0) + 0.5 * (2.0 + 0.0)) / 2, -(-1.0 + 0.5) / 2),
+    ("least_squares", 0.5 * ((0.0 + 4.0) / 2 + (1.0 + 1.0) / 2), ((-2.0) ** 2 + (-0.5) ** 2) / 2),
+])
+def test_gan_losses_match_their_definitions(gan_loss: str, discriminator: float, generator: float) -> None:
+    loss = AdversarialLoss(AdversarialCriterionConfig(gan_loss=gan_loss))
+    output = _output(real=[1.0, -1.0], fake=[1.0, -1.0], generator=[-1.0, 0.5])
+
+    assert float(loss.discriminator_values(output).mean()) == pytest.approx(discriminator)
+    assert float(loss.generator_values(output).mean()) == pytest.approx(generator)
+
+
+def test_feature_matching_compares_generator_features_with_detached_real_ones() -> None:
+    real = torch.tensor([[1.0], [2.0]], requires_grad=True)
+    generator = torch.tensor([[1.5], [1.0]], requires_grad=True)
+    side = lambda x: DiscriminatorOutput(logits=[x], features=[[x]])  # noqa: E731
+    output = AdversarialOutput(real=side(real), fake=side(real.detach()), generator=side(generator))
+
+    values = AdversarialLoss(AdversarialCriterionConfig()).feature_matching_values(output)
+    values.sum().backward()
+
+    assert values.tolist() == pytest.approx([0.5, 1.0])
+    assert real.grad is None and generator.grad is not None
+
+
+@pytest.mark.parametrize(("step", "weight"), [(None, 0.4), (9, 0.0), (10, 0.1), (13, 0.4), (100, 0.4)])
+def test_the_generator_weight_starts_late_and_ramps_up(step: int | None, weight: float) -> None:
+    config = AdversarialCriterionConfig(adversarial_weight=0.4, adversarial_start_step=10, adversarial_warmup_steps=4)
+
+    assert AdversarialLoss(config).weight(step) == pytest.approx(weight)
+
+
+def test_feature_matching_waits_for_the_generator_term_and_logit_means_are_logged_only() -> None:
+    terms_owner = uninitialized(AdversarialTerms, config=AdversarialCriterionConfig(
+        adversarial_weight=1.0, adversarial_start_step=5, feature_matching_weight=2.0,
+    ))
+    output = _output(real=[1.0, -1.0], fake=[0.0, 0.0], generator=[0.5, 0.5])
+
+    before, after = terms_owner.adversarial_terms(output, 4), terms_owner.adversarial_terms(output, 5)
+
+    assert set(before) == {"adversarial", "feature_matching", "discriminator", "d_real", "d_fake"}
+    assert before["adversarial"].weight == before["feature_matching"].weight == 0.0
+    assert after["adversarial"].weight == 1.0 and after["feature_matching"].weight == 2.0
+    assert after["d_real"].weight == after["d_fake"].weight == 0.0
+    assert float(after["d_real"].value) == pytest.approx(0.0)
+
+
+class Generator(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocks = nn.ModuleList([nn.Linear(8, 8), nn.Linear(8, 8)])
+        self.adversarial = AdversarialHead(LinearDiscriminator(2))
+
+
+class Trainer(LarryTrainer):
+    pass
+
+
+Trainer.__abstractmethods__ = frozenset()
+
+
+def _trainer(**config: object) -> LarryTrainer:
+    defaults = {
+        "optimizer_name": "muon", "lr": 1e-3, "weight_decay": 0.1, "adamw_betas": (0.9, 0.999),
+        "optimizer_config": {}, "muon_first_layer_names": [], "muon_last_layer_names": [],
+        "discriminator_lr": None, "discriminator_betas": None, "discriminator_weight_decay": None,
+    }
+    return uninitialized(Trainer, _config=SimpleNamespace(**(defaults | config)))
+
+
+def test_discriminators_get_their_own_adamw_and_leave_the_generator_split_alone() -> None:
+    model = Generator()
+    trainer = _trainer(discriminator_lr=2e-4, discriminator_betas=(0.8, 0.99), discriminator_weight_decay=0.01)
+
+    optimizers = trainer.make_optimizers(model)
+
+    discriminator = {id(p) for p in model.adversarial.parameters()}
+    *generator_optimizers, adversarial = optimizers
+    assert {id(p) for group in adversarial.param_groups for p in group["params"]} == discriminator
+    assert adversarial.defaults["lr"] == 2e-4 and adversarial.defaults["betas"] == (0.8, 0.99)
+    assert adversarial.defaults["weight_decay"] == 0.01
+    generator = {id(p) for o in generator_optimizers for g in o.param_groups for p in g["params"]}
+    assert generator == {id(p) for p in model.blocks.parameters()}
+    assert isinstance(generator_optimizers[0], torch.optim.Muon)
+
+
+def test_unset_discriminator_settings_follow_the_trainers_adamw() -> None:
+    adversarial = _trainer(optimizer_name="adamw").make_optimizers(Generator())[-1]
+
+    assert adversarial.defaults["lr"] == 1e-3 and adversarial.defaults["betas"] == (0.9, 0.999)
+    assert adversarial.defaults["weight_decay"] == 0.1
+
+
+def test_models_without_discriminators_keep_one_clipping_group() -> None:
+    plain = uninitialized(Trainer, _model=nn.Linear(2, 2))
+    split = uninitialized(Trainer, _model=Generator())
+
+    assert [tags for tags, _ in plain.clipping_groups()] == [("grad_norm/total_unclipped", "grad_norm/clip_coef")]
+    (generator_tags, generator), (discriminator_tags, discriminator) = split.clipping_groups()
+    assert discriminator_tags == ("grad_norm/discriminator_unclipped", "grad_norm/discriminator_clip_coef")
+    assert {id(p) for p in discriminator} == {id(p) for p in split.model.adversarial.parameters()}
+    assert {id(p) for p in generator} == {id(p) for p in split.model.blocks.parameters()}
+
+
+def test_block_compilation_leaves_discriminators_alone() -> None:
+    model = Generator()
+
+    blocks = ModelCompiler(CompileConfig(mode="blocks")).repeated_blocks(model)
+
+    assert {id(b) for b in blocks} == {id(b) for b in model.blocks}

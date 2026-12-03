@@ -63,9 +63,12 @@ def _terms(config: ImageVAECriterionConfig, step: int = 0) -> tuple[ImageVAE, di
 def test_every_term_is_logged_and_zero_weights_carry_no_gradient() -> None:
     _, terms = _terms(ImageVAECriterionConfig())
 
-    assert set(terms) == {"reconstruction", "frequency", "kl", "equivariance", "adversarial", "discriminator"}
+    assert set(terms) == {
+        "reconstruction", "frequency", "kl", "equivariance",
+        "adversarial", "feature_matching", "discriminator", "d_real", "d_fake",
+    }
     assert all(torch.isfinite(term.value) for term in terms.values())
-    for name in ("frequency", "equivariance", "adversarial"):
+    for name in ("frequency", "equivariance", "adversarial", "feature_matching", "d_real", "d_fake"):
         assert terms[name].weight == 0 and not terms[name].sums.requires_grad, name
 
 
@@ -74,7 +77,7 @@ def test_the_adversarial_term_trains_the_decoder_but_never_the_discriminator() -
 
     terms["adversarial"].value.backward()
 
-    assert all(p.grad is None or p.grad.abs().sum() == 0 for p in model.discriminator.parameters())
+    assert all(p.grad is None or p.grad.abs().sum() == 0 for p in model.adversarial.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.decoder.parameters())
 
 
@@ -84,7 +87,25 @@ def test_the_discriminator_term_trains_only_the_discriminator() -> None:
     terms["discriminator"].value.backward()
 
     assert all(p.grad is None for p in model.decoder.parameters())
-    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.discriminator.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.adversarial.parameters())
+
+
+def test_the_shared_hinge_terms_match_the_original_formulas() -> None:
+    model = ImageVAE(TINY)
+    images = _images()
+    criterion = ImageVAECriterion(ImageVAECriterionConfig(adversarial_weight=1.0))
+    output = model(images, SpatialTransform())
+    discriminator = model.adversarial.discriminator
+    real, fake = discriminator(images).logits[0], discriminator(output.reconstructions.detach()).logits[0]
+
+    terms = criterion.loss_terms(output, images=images, step=0)
+
+    original_discriminator = 0.5 * (
+        torch.relu(1 - real).flatten(1).mean(dim=1) + torch.relu(1 + fake).flatten(1).mean(dim=1)
+    )
+    assert torch.allclose(terms["discriminator"].sums, original_discriminator)
+    assert torch.allclose(terms["adversarial"].sums, -fake.flatten(1).mean(dim=1))
+    assert terms["feature_matching"].weight == 0.0
 
 
 def test_the_adversarial_weight_starts_at_the_configured_step() -> None:
