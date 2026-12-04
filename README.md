@@ -99,22 +99,41 @@ criteria for TTS and/or ASR. Total is ~40,252.8 hours of training data and ~206.
 
 ## Image
 
-All image data will be filtered by per-image licenses where necessary.
+All image data will be filtered by per-image licenses where necessary. Totals are images after preprocessing; the
+in-progress sources show the records left after license filtering, before images are downloaded.
 
-Pretrain:
+Pretrain, preprocessed (~1,584,659 images):
 
-- COCO 2017
-    - 41919 images
-- Cleveland CC0 print images
-    - 40642 images
-- Smithsonian Open Access (CC0 subset)
-- Te Papa
-    - 85283 images
-- NASA Image Library
-    - 28447 images
-- Europeana (PD/CC0 rights subset)
-- Rijksmuseum
-- National Gallery of Denmark (SMK)
+| Dataset                                         |  Images |
+|-------------------------------------------------|---------|
+| Rijksmuseum                                     | 699,805 |
+| Smithsonian Open Access (CC0), invertebrates    | 241,936 |
+| Smithsonian Open Access (CC0), museums          | 192,530 |
+| Smithsonian Open Access (CC0), paleobiology     | 142,470 |
+| Te Papa                                         |  85,283 |
+| COCO 2017                                       |  41,919 |
+| Cleveland CC0 print images                      |  40,642 |
+| National Gallery of Denmark (SMK)               |  39,498 |
+| NASA Image Library                              |  28,447 |
+| Smithsonian Open Access (CC0), mineral sciences |  28,269 |
+| DOCCI                                           |  14,847 |
+| Smithsonian Open Access (CC0), education        |  12,205 |
+| Smithsonian Open Access (CC0), herpetology      |   8,513 |
+| Smithsonian Open Access (CC0), archives         |   8,295 |
+
+Pretrain, downloading:
+
+| Dataset                          |    Records |
+|----------------------------------|------------|
+| Wikimedia Commons (PD/CC0)       | 27,518,191 |
+| Europeana (PD/CC0 rights subset) |  3,496,627 |
+
+Pretrain, pipeline not yet run:
+
+- Smithsonian Open Access (CC0), insects
+
+Pretrain, planned (not yet vetted):
+
 - Museums Victoria of Melbourne
 - The Met Open Access
 - Library of Congress "Free to Use"
@@ -134,25 +153,29 @@ Pretrain:
 - Landsat (USGS EarthExplorer)
 - CDC PHIL (public domain subset)
 - Custom Flickr crawl for PD/CC0 images, unfiltered
-- ~~Art institute of Chicago dump~~ - ip banned for now
-- ~~Open Images~~ - rows filtered by proprietary image models, which is excluded for now
-- ~~Localized Narratives~~ - flickr crawl, individual images can be filtered
-- ~~iNaturalist~~ - while the images are CC0 or CC-BY, the distribution prohibits commercial and non-open source
+
+Excluded:
+
+- Smithsonian Open Access, fishes
+- Europeana specimen collections (Naturalis, Royal Botanic Garden Edinburgh)
+- Art institute of Chicago dump - ip banned for now
+- Open Images - rows filtered by proprietary image models, which is excluded for now
+- Localized Narratives - flickr crawl, individual images can be filtered
+- iNaturalist - while the images are CC0 or CC-BY, the distribution prohibits commercial and non-open source
   derivatives
-- ~~PD12M (images only; descriptions were produced with a poisoned model)~~ - rows filtered by clip, which is excluded
+- PD12M (images only; descriptions were produced with a poisoned model) - rows filtered by clip, which is excluded
   for now
-- ~~Megalith-10M (images only; descriptions were produced with a poisoned model)~~ - rows filtered by clip, which is
+- Megalith-10M (images only; descriptions were produced with a poisoned model) - rows filtered by clip, which is
   excluded for now
-- ~~TextCaps~~ - includes at least iNaturalist, excluded on that basis alone
-- ~~CommonCatalog~~ - CC-BY on row-level; difficult to attribute
-- ~~Dollar Street (images only; no descriptions exist)~~ - CC-BY-SA
-- ~~VisualGenome~~ - YFCC100M derivative
-- ~~Wikimedia Commons, filtered to PD/CC0~~ - got rate limited, pending communications
-- ~~Bundesarchiv~~ - CC-BY-SA
-- ~~ESA~~ - CC-BY-SA 3.0 IGO
-- ~~Science Museum Group~~ - images are CC-BY-NC-SA
-- ~~Harvard Art Museums~~ - images are not openly licensed
-- ~~Brooklyn Museum~~ - mostly not CC0
+- TextCaps - includes at least iNaturalist, excluded on that basis alone
+- CommonCatalog - CC-BY on row-level; difficult to attribute
+- Dollar Street (images only; no descriptions exist) - CC-BY-SA
+- VisualGenome - YFCC100M derivative
+- Bundesarchiv - CC-BY-SA
+- ESA - CC-BY-SA 3.0 IGO
+- Science Museum Group - images are CC-BY-NC-SA
+- Harvard Art Museums - images are not openly licensed
+- Brooklyn Museum - mostly not CC0
 
 Validation:
 

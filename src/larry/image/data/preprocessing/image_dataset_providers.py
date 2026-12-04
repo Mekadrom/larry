@@ -1,4 +1,6 @@
+import csv
 import dataclasses
+import functools
 import gzip
 import hashlib
 import html
@@ -29,6 +31,7 @@ from larry.image.config.preprocessing.image_dataset_configs import (
     ArtInstituteOfChicagoCachedDatasetConfig,
     EuropeanaCachedDatasetConfig,
     GoogleDOCCIMediaCachedDatasetConfig,
+    MetMuseumCachedDatasetConfig,
     NASAImageLibraryCachedDatasetConfig,
     RijksmuseumCachedDatasetConfig,
     SmithsonianOpenAccessCachedDatasetConfig,
@@ -1176,3 +1179,101 @@ class SMKCachedDatasetProvider(PagedApiCachedDatasetProvider[SMKCachedDatasetCon
             "collection": list(record.get("collection") or []),
             "date": dates[0] if dates else None,
         }
+
+
+class MetMuseumCachedDatasetProvider(PagedApiCachedDatasetProvider[MetMuseumCachedDatasetConfig]):
+    PUBLIC_DOMAIN_COLUMN: ClassVar[str] = "Is Public Domain"
+    ID_COLUMN: ClassVar[str] = "Object ID"
+    EXTRA_FIELDS: ClassVar[list[pa.Field]] = [
+        *IMAGE_FIELDS,
+        pa.field("text_language", pa.string()),
+        pa.field("object_id", pa.int64()),
+        pa.field("is_additional_image", pa.bool_()),
+        pa.field("accession_number", pa.string()),
+        pa.field("department", pa.string()),
+        pa.field("object_name", pa.string()),
+        pa.field("classification", pa.string()),
+        pa.field("culture", pa.string()),
+        pa.field("period", pa.string()),
+        pa.field("object_date", pa.string()),
+        pa.field("medium", pa.string()),
+        pa.field("credit_line", pa.string()),
+        pa.field("tags", pa.list_(pa.string())),
+    ]
+
+    @property
+    def csv_path(self) -> Path:
+        return self.download_extract_cache_dir / self.config.csv_file
+
+    @functools.cached_property
+    def public_domain_ids(self) -> list[int]:
+        with self.csv_path.open(encoding="utf-8-sig", newline="") as handle:
+            ids = {
+                int(row[self.ID_COLUMN])
+                for row in csv.DictReader(handle)
+                if row[self.PUBLIC_DOMAIN_COLUMN].strip().lower() == "true"
+            }
+
+        return sorted(ids)
+
+    @functools.cached_property
+    def unit_ids(self) -> dict[str, list[int]]:
+        ids, size = self.public_domain_ids, self.config.objects_per_unit
+        chunks = [ids[start:start + size] for start in range(0, len(ids), size)]
+        return {f"objects_{chunk[0]:08d}_{chunk[-1]:08d}": chunk for chunk in chunks}
+
+    def units(self) -> Iterable[str]:
+        return list(self.unit_ids)
+
+    def request(self, unit: str, cursor: str | None) -> tuple[list[Any], str | None]:
+        ids = self.unit_ids[unit]
+        index = int(cursor or 0)
+        following = index + 1
+        next_cursor = str(following) if following < len(ids) else None
+        response = self.session.get(f"{self.config.api_url}/{ids[index]}", timeout=self.config.request_timeout)
+        if response.status_code == 404:
+            return [], next_cursor
+
+        response.raise_for_status()
+        return [response.json()], next_cursor
+
+    def image_urls(self, record: dict[str, Any]) -> list[tuple[str, bool]]:
+        primary = record.get("primaryImage" if self.config.image_size == "original" else "primaryImageSmall")
+        urls = [(primary, False)] if primary else []
+        if self.config.include_additional_images:
+            urls += [(url, True) for url in record.get("additionalImages") or [] if url]
+
+        return urls
+
+    def rows_from_record(self, record: Any) -> Iterable[dict[str, Any]]:
+        if not record.get("isPublicDomain"):
+            return
+
+        object_id = record["objectID"]
+        tags = [tag["term"] for tag in record.get("tags") or [] if tag.get("term")]
+        for index, (url, additional) in enumerate(self.image_urls(record)):
+            yield {
+                "id": str(object_id) if index == 0 else f"{object_id}-{index}",
+                "license": License.CC0,
+                "license_raw": "isPublicDomain",
+                "creator": record.get("artistDisplayName") or None,
+                "source_url": record.get("objectURL") or f"{self.config.site_url}/{object_id}",
+                "title": clean_text(record.get("title")),
+                "description": None,
+                "image_url": url,
+                "width": None,
+                "height": None,
+                "text_language": "en",
+                "object_id": object_id,
+                "is_additional_image": additional,
+                "accession_number": record.get("accessionNumber") or None,
+                "department": record.get("department") or None,
+                "object_name": record.get("objectName") or None,
+                "classification": record.get("classification") or None,
+                "culture": record.get("culture") or None,
+                "period": record.get("period") or None,
+                "object_date": record.get("objectDate") or None,
+                "medium": record.get("medium") or None,
+                "credit_line": record.get("creditLine") or None,
+                "tags": tags,
+            }

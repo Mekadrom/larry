@@ -1,5 +1,6 @@
 import dataclasses
 from collections.abc import Sequence
+from typing import Literal
 
 from datasets import Image
 
@@ -322,3 +323,30 @@ class SMKCachedDatasetConfig(PagedApiCachedDatasetConfig, ImageDatasetConfig):
         "spanish": "es", "hollandsk": "nl", "nederlandsk": "nl", "dutch": "nl", "svensk": "sv", "swedish": "sv",
         "norsk": "no", "norwegian": "no", "græsk": "el", "greek": "el", "portugisisk": "pt", "russisk": "ru",
     })
+
+
+@dataclasses.dataclass(kw_only=True)
+class MetMuseumCachedDatasetConfig(PagedApiCachedDatasetConfig, ImageDatasetConfig):
+    api_url: str = "https://collectionapi.metmuseum.org/public/collection/v1/objects"
+    csv_base_url: str = "https://media.githubusercontent.com/media/metmuseum/openaccess"
+    csv_revision: str = "edaffe3e7c98210368be25e6e6be89c1e0776e37"
+    csv_file: str = "MetObjects.csv"
+    metadata_file: str = "met-objects-filtered.parquet"
+    site_url: str = "https://www.metmuseum.org/art/collection/search"
+
+    objects_per_unit: int = 1000
+    min_request_interval: float = 0.05
+    image_size: Literal["original", "web_large"] = "original"
+    include_additional_images: bool = False
+
+    def downloader_configs(self) -> Sequence[tuple[str, DownloaderConfig]]:
+        return [
+            ("SingleFileDownloader", SingleFileDownloaderConfig(
+                download_base_url=self.csv_base_url,
+                download_path=f"{self.csv_revision}/{self.csv_file}",
+                output_file_name=self.csv_file,
+                download_timeout=600,
+                max_retries=5,
+                busy_wait=30.0,
+            )),
+        ]
