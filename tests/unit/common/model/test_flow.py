@@ -64,3 +64,30 @@ def test_sampling_follows_the_velocity_along_the_swayed_schedule() -> None:
     start = torch.randn(shape, generator=torch.Generator().manual_seed(0))
 
     assert torch.allclose(constant, start + 1.0, atol=1e-6)
+
+
+def test_integration_with_gradients_matches_inference_sampling() -> None:
+    flow = _flow()
+    noise = torch.randn(3, 4, generator=torch.Generator().manual_seed(0))
+    velocity = lambda x, t: -x * t.view(-1, 1)  # noqa: E731
+
+    sampled = flow.sample(velocity, (3, 4), steps=5, device=torch.device("cpu"), noise=noise, sway_coefficient=-1.0)
+    integrated = flow.integrate(velocity, noise, steps=5, sway_coefficient=-1.0)
+
+    assert torch.allclose(sampled, integrated)
+
+
+@pytest.mark.parametrize(("gradient_steps", "tracked"), [(None, 4), (2, 2), (0, 0), (9, 4)])
+def test_only_the_final_gradient_steps_carry_gradients(gradient_steps: int | None, tracked: int) -> None:
+    flow = _flow()
+    weight = torch.tensor(0.5, requires_grad=True)
+    calls: list[bool] = []
+
+    def velocity(x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        calls.append(torch.is_grad_enabled())
+        return weight * x
+
+    out = flow.integrate(velocity, torch.ones(2, 3), steps=4, gradient_steps=gradient_steps)
+
+    assert calls == [False] * (4 - tracked) + [True] * tracked
+    assert out.requires_grad == (tracked > 0)

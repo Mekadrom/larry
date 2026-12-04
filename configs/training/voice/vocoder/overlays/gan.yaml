@@ -1,6 +1,9 @@
 model:
   discriminator:
     rows: 23
+    fake_source: sampled
+    sampling_steps: 4
+    gradient_steps: 2
 trainer:
   discriminator_lr: 0.0002
   discriminator_betas: [0.8, 0.99]

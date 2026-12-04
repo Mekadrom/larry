@@ -97,7 +97,8 @@ def test_segments_come_from_the_latest_t_rows_and_stay_within_each_clip() -> Non
     waveforms, lengths = _batch()
     t = torch.tensor([0.2, 0.9, 0.5, 0.95])
 
-    rows, real, fake = model.adversarial_segments(waveforms, lengths, waveforms.clone(), t)
+    rows = model.adversarial_rows(t)
+    real, fake = model.adversarial_segments(rows, waveforms, lengths, waveforms.clone()[rows])
 
     assert rows.tolist() == [3, 1]
     assert real.shape == fake.shape == (2, 4096)
@@ -190,6 +191,8 @@ def test_the_gan_overlays_configure_a_late_least_squares_gan() -> None:
     assert definition.trainer.criterion.adversarial_start_step == 25_000
     assert definition.trainer.discriminator_betas == (0.8, 0.99)
     assert definition.model.discriminator.rows == 23
+    discriminator = definition.model.discriminator
+    assert (discriminator.fake_source, discriminator.sampling_steps, discriminator.gradient_steps) == ("sampled", 4, 2)
     assert (definition.trainer.clips_per_batch, definition.trainer.gradient_accumulation) == (47, 11)
     assert load_training("larry-vocoder").model.discriminator is None
 
@@ -211,13 +214,13 @@ def test_vocoder_heads_are_wrapped_for_the_trainer_to_find() -> None:
     assert AdversarialHead.prefixes(model) == ["adversarial"]
 
 
-def _gan_steps_on_each_process() -> None:
+def _gan_steps_on_each_process(fake_source: str) -> None:
     from accelerate import Accelerator
 
     from larry.common.criteria.criterion import weighted_total
 
     accelerator = Accelerator(cpu=True)
-    model = _model()
+    model = _model(discriminator=dataclasses.replace(SMALL, fake_source=fake_source, sampling_steps=2))
     criterion = VocoderCriterion(
         VocoderCriterionConfig(adversarial_weight=0.1, feature_matching_weight=0.2, gan_loss="least_squares"), TINY,
     )
@@ -238,9 +241,9 @@ def _gan_steps_on_each_process() -> None:
         optimizer.zero_grad()
 
 
-def test_gan_training_steps_run_and_sync_the_discriminator_under_ddp() -> None:
-
-    spawn_launcher(_gan_steps_on_each_process, num_processes=2)
+@pytest.mark.parametrize("fake_source", ["one_step", "sampled"])
+def test_gan_training_steps_run_and_sync_the_discriminator_under_ddp(fake_source: str) -> None:
+    spawn_launcher(_gan_steps_on_each_process, args=(fake_source,), num_processes=2)
 
 
 def test_adversarial_terms_have_one_value_per_batch_row_so_every_rank_groups_them_alike() -> None:
@@ -256,3 +259,65 @@ def test_adversarial_terms_have_one_value_per_batch_row_so_every_rank_groups_the
         assert terms[name].sums.shape == terms[name].counts.shape == (4,)
         assert terms[name].counts.tolist() == [float(row in selected) for row in range(4)]
         assert torch.allclose(terms[name].value, per_discriminator_row[name].value)
+
+
+SAMPLED = dataclasses.replace(SMALL, fake_source="sampled", sampling_steps=3, gradient_steps=1)
+
+
+def test_sampled_rows_are_random_but_repeat_under_a_seeded_noise_generator() -> None:
+    model = _model(discriminator=SAMPLED)
+    t = torch.tensor([0.1, 0.2, 0.3, 0.4])
+
+    model.noise_generator = torch.Generator().manual_seed(0)
+    first = model.adversarial_rows(t)
+    model.noise_generator = torch.Generator().manual_seed(0)
+    second = model.adversarial_rows(t)
+
+    assert torch.equal(first, second) and first.shape == (2,) and len(set(first.tolist())) == 2
+
+
+def test_sampled_fakes_are_rendered_from_noise_by_the_few_step_sampler() -> None:
+    torch.manual_seed(0)
+    model = _model(discriminator=SAMPLED)
+    torch.nn.init.normal_(model.backbone.out.weight, std=0.02)
+    waveforms, lengths = _batch()
+    mels, mel_lengths = model.frontend(waveforms, lengths)
+    frames = mels.shape[-1] * model.mel_upsample
+    rows = torch.tensor([2, 0])
+
+    model.noise_generator = torch.Generator().manual_seed(5)
+    fakes = model.adversarial_fakes(rows, mels, mel_lengths, frames, torch.zeros(4, 1))
+    model.noise_generator = torch.Generator().manual_seed(5)
+    noise = torch.randn((2, 2 * model.n_bins, frames), generator=model.noise_generator)
+    generated = model.generate(mels[rows], mel_lengths[rows], steps=3, sway_coefficient=-1.0, noise=noise)
+
+    assert fakes.shape == generated.waveforms.shape
+    assert torch.allclose(fakes, generated.waveforms, atol=1e-5)
+
+
+@pytest.mark.parametrize("weighted", [True, False])
+def test_sampled_fakes_train_the_velocity_network_only_once_the_generator_term_is_weighted(weighted: bool) -> None:
+    torch.manual_seed(0)
+    model = _model(discriminator=SAMPLED)
+    torch.nn.init.normal_(model.backbone.out.weight, std=0.02)
+    output, batch = _forward(model, adversarial_gradients=weighted)
+    criterion = VocoderCriterion(VocoderCriterionConfig(adversarial_weight=1.0, gan_loss="least_squares"), TINY)
+    terms = criterion.loss_terms(output, **batch, step=0)
+
+    assert terms["adversarial"].sums.requires_grad == weighted
+    if weighted:
+        terms["adversarial"].value.backward()
+        assert model.backbone.out.weight.grad is not None and model.backbone.out.weight.grad.abs().sum() > 0
+        assert all(p.grad is None or p.grad.abs().sum() == 0 for p in model.adversarial.parameters())
+
+
+def test_the_discriminator_trains_on_sampled_fakes_without_touching_the_generator() -> None:
+    torch.manual_seed(0)
+    model = _model(discriminator=SAMPLED)
+    output, batch = _forward(model, adversarial_gradients=False)
+    terms = VocoderCriterion(VocoderCriterionConfig(), TINY).loss_terms(output, **batch, step=0)
+
+    terms["discriminator"].value.backward()
+
+    assert all(p.grad is None for p in model.backbone.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.adversarial.parameters())

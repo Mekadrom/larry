@@ -135,6 +135,10 @@ class VocoderDiscriminatorConfig(Config):
     )
     rows: int = 64
     segment_samples: int = 16384
+    fake_source: Literal["one_step", "sampled"] = "one_step"
+    sampling_steps: int = 4
+    gradient_steps: int | None = None
+    sway_coefficient: float | None = -1.0
 
     def __post_init__(self) -> None:
         if isinstance(self.multi_period, dict):

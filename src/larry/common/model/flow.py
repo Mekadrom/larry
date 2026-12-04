@@ -62,6 +62,22 @@ class ConditionalFlowMatching:
         ts = torch.linspace(0, 1, steps + 1, device=device)
         return ts if sway_coefficient is None else self.sway(ts, sway_coefficient)
 
+    def integrate(
+            self,
+            velocity_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+            x: torch.Tensor,
+            steps: int,
+            sway_coefficient: float | None = None,
+            gradient_steps: int | None = None,
+    ) -> torch.Tensor:
+        ts = self.timesteps(steps, x.device, sway_coefficient)
+        frozen = 0 if gradient_steps is None else max(0, steps - gradient_steps)
+        for index, (t0, t1) in enumerate(itertools.pairwise(ts)):
+            with torch.set_grad_enabled(torch.is_grad_enabled() and index >= frozen):
+                x = x + (t1 - t0) * velocity_fn(x, t0.expand(x.shape[0]))
+
+        return x
+
     @torch.inference_mode()
     def sample(
             self,
@@ -74,8 +90,4 @@ class ConditionalFlowMatching:
             noise: torch.Tensor | None = None,
     ) -> torch.Tensor:
         x = torch.randn(shape, device=device, generator=generator) if noise is None else noise.to(device)
-        ts = self.timesteps(steps, device, sway_coefficient)
-        for t0, t1 in itertools.pairwise(ts):
-            x = x + (t1 - t0) * velocity_fn(x, t0.expand(shape[0]))
-
-        return x
+        return self.integrate(velocity_fn, x, steps, sway_coefficient)

@@ -12,7 +12,7 @@ from larry.common.model.init import WeightInitializer
 from larry.common.model.masks import make_non_pad_mask
 from larry.common.model.norms import AdaLayerNorm, AdaLayerNormZero
 from larry.common.training.training_model import GenerationOutput
-from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
+from larry.voice.config.model.voice_model_configs import LarryVocoderConfig, VocoderDiscriminatorConfig
 from larry.voice.model.discriminators import vocoder_discriminator
 from larry.voice.model.voice_models import LarryVocoderOutput, VoiceModel
 from larry.voice.model.voice_modules import TTSLogMelFrontend
@@ -163,24 +163,61 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         })
         return model.train(self.training)
 
+    @property
+    def discriminator_config(self) -> VocoderDiscriminatorConfig:
+        if self.config.discriminator is None:
+            raise ValueError("this vocoder has no discriminator configured")
+
+        return self.config.discriminator
+
+    def adversarial_rows(self, t: torch.Tensor) -> torch.Tensor:
+        config = self.discriminator_config
+        count = min(config.rows, t.shape[0])
+        if config.fake_source == "one_step":
+            return t.topk(count).indices
+
+        return torch.rand(t.shape[0], device=t.device, generator=self.noise_generator).argsort()[:count]
+
+    def adversarial_fakes(
+            self,
+            rows: torch.Tensor,
+            mels: torch.Tensor,
+            mel_lengths: torch.Tensor,
+            frames: int,
+            waveform_estimates: torch.Tensor,
+    ) -> torch.Tensor:
+        config = self.discriminator_config
+        if config.fake_source == "one_step":
+            return waveform_estimates[rows]
+
+        conditioning = self.upsample_mels(mels[rows], frames)
+        mask = make_non_pad_mask(self.spec_lengths(mel_lengths[rows], frames), frames).to(conditioning.dtype)
+        noise = torch.randn(
+            (rows.shape[0], 2 * self.n_bins, frames), device=mels.device, generator=self.noise_generator,
+        )
+        spec = self.integrate(
+            lambda x, t: self.backbone(x, t, conditioning, mask),
+            noise,
+            config.sampling_steps,
+            config.sway_coefficient,
+            config.gradient_steps,
+        )
+        return self.decode_spectra(spec)
+
     def adversarial_segments(
             self,
+            rows: torch.Tensor,
             waveforms: torch.Tensor,
             waveform_lengths: torch.Tensor,
-            estimates: torch.Tensor,
-            t: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        assert self.config.discriminator is not None
-        rows = t.topk(min(self.config.discriminator.rows, t.shape[0])).indices
-        n = estimates.shape[-1]
-        segment = min(self.config.discriminator.segment_samples, n)
+            fakes: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        n = fakes.shape[-1]
+        segment = min(self.discriminator_config.segment_samples, n)
         valid = waveform_lengths[rows].clamp(max=n)
         room = (valid - segment).clamp(min=0)
-        offsets = (torch.rand(rows.shape[0], device=t.device, generator=self.noise_generator) * (room + 1)).long()
-        index = offsets.unsqueeze(1) + torch.arange(segment, device=t.device)
-        real = waveforms[rows, :n].gather(1, index)
-        fake = estimates[rows].gather(1, index)
-        return rows, real, fake
+        offsets = (torch.rand(rows.shape[0], device=fakes.device, generator=self.noise_generator) * (room + 1)).long()
+        index = offsets.unsqueeze(1) + torch.arange(segment, device=fakes.device)
+        return waveforms[rows, :n].gather(1, index), fakes.gather(1, index)
 
     def upsample_mels(self, mels: torch.Tensor, frames: int) -> torch.Tensor:
         if self.mel_upsampler is None:
@@ -225,7 +262,11 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         waveform_estimates = self.decode_spectra(estimates)
         adversarial, adversarial_rows = None, None
         if self.adversarial is not None and waveforms is not None and waveform_lengths is not None:
-            adversarial_rows, real, fake = self.adversarial_segments(waveforms, waveform_lengths, waveform_estimates, t)
+            adversarial_rows = self.adversarial_rows(t)
+            with torch.set_grad_enabled(adversarial_gradients and torch.is_grad_enabled()):
+                fakes = self.adversarial_fakes(adversarial_rows, mels, mel_lengths, frames, waveform_estimates)
+
+            real, fake = self.adversarial_segments(adversarial_rows, waveforms, waveform_lengths, fakes)
             adversarial = self.adversarial(real, fake, generator_gradients=adversarial_gradients)
 
         return LarryVocoderOutput(
