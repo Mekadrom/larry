@@ -97,8 +97,9 @@ def test_segments_come_from_the_latest_t_rows_and_stay_within_each_clip() -> Non
     waveforms, lengths = _batch()
     t = torch.tensor([0.2, 0.9, 0.5, 0.95])
 
-    real, fake = model.adversarial_segments(waveforms, lengths, waveforms.clone(), t)
+    rows, real, fake = model.adversarial_segments(waveforms, lengths, waveforms.clone(), t)
 
+    assert rows.tolist() == [3, 1]
     assert real.shape == fake.shape == (2, 4096)
     assert torch.equal(real, fake)
     starts = [int((waveforms[row] == segment[0]).nonzero()[0]) for row, segment in zip((3, 1), real, strict=True)]
@@ -188,9 +189,11 @@ def test_the_gan_overlays_configure_a_late_least_squares_gan() -> None:
     assert definition.trainer.criterion.gan_loss == "least_squares"
     assert definition.trainer.criterion.adversarial_start_step == 25_000
     assert definition.trainer.discriminator_betas == (0.8, 0.99)
+    assert definition.model.discriminator.rows == 23
+    assert (definition.trainer.clips_per_batch, definition.trainer.gradient_accumulation) == (47, 11)
     assert load_training("larry-vocoder").model.discriminator is None
 
-    overlays = CONFIG_ROOT / "training/voice/vocoder/overlays"
+    overlays = CONFIG_ROOT / "training/common/overlays"
     assert yaml.safe_load((overlays / "gan_hinge.yaml").read_text()) == {"trainer": {"criterion": {"gan_loss": "hinge"}}}
     assert yaml.safe_load((overlays / "gan_from_start.yaml").read_text()) == {
         "trainer": {"criterion": {"adversarial_start_step": 0}}
@@ -238,3 +241,18 @@ def _gan_steps_on_each_process() -> None:
 def test_gan_training_steps_run_and_sync_the_discriminator_under_ddp() -> None:
 
     spawn_launcher(_gan_steps_on_each_process, num_processes=2)
+
+
+def test_adversarial_terms_have_one_value_per_batch_row_so_every_rank_groups_them_alike() -> None:
+    model = _model()
+    output, batch = _forward(model)
+    criterion = VocoderCriterion(VocoderCriterionConfig(), TINY)
+
+    terms = criterion.loss_terms(output, **batch, step=0)
+    per_discriminator_row = criterion.adversarial_terms(output.adversarial, 0)
+
+    selected = set(output.adversarial_rows.tolist())
+    for name in GAN_TERMS:
+        assert terms[name].sums.shape == terms[name].counts.shape == (4,)
+        assert terms[name].counts.tolist() == [float(row in selected) for row in range(4)]
+        assert torch.allclose(terms[name].value, per_discriminator_row[name].value)

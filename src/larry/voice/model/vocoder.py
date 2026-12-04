@@ -169,7 +169,7 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
             waveform_lengths: torch.Tensor,
             estimates: torch.Tensor,
             t: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         assert self.config.discriminator is not None
         rows = t.topk(min(self.config.discriminator.rows, t.shape[0])).indices
         n = estimates.shape[-1]
@@ -180,7 +180,7 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         index = offsets.unsqueeze(1) + torch.arange(segment, device=t.device)
         real = waveforms[rows, :n].gather(1, index)
         fake = estimates[rows].gather(1, index)
-        return real, fake
+        return rows, real, fake
 
     def upsample_mels(self, mels: torch.Tensor, frames: int) -> torch.Tensor:
         if self.mel_upsampler is None:
@@ -223,9 +223,9 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         pred = self.backbone(xt, t, self.upsample_mels(mels, frames), mask)
         estimates = self.one_step_spectra(xt, t, pred)
         waveform_estimates = self.decode_spectra(estimates)
-        adversarial = None
+        adversarial, adversarial_rows = None, None
         if self.adversarial is not None and waveforms is not None and waveform_lengths is not None:
-            real, fake = self.adversarial_segments(waveforms, waveform_lengths, waveform_estimates, t)
+            adversarial_rows, real, fake = self.adversarial_segments(waveforms, waveform_lengths, waveform_estimates, t)
             adversarial = self.adversarial(real, fake, generator_gradients=adversarial_gradients)
 
         return LarryVocoderOutput(
@@ -237,6 +237,7 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
             spectral_estimates=estimates,
             waveform_estimates=waveform_estimates,
             adversarial=adversarial,
+            adversarial_rows=adversarial_rows,
         )
 
     @staticmethod

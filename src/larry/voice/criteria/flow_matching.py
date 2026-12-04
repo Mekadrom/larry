@@ -146,7 +146,17 @@ class VocoderCriterion(AdversarialTerms, ConditionalFlowMatchingCriterion[LarryV
             terms["mel"] = self.mel_term(model_output, mels, mel_lengths)
 
         terms |= self.phase_terms(model_output)
-        if model_output.adversarial is not None:
-            terms |= self.adversarial_terms(model_output.adversarial, step)
+        if model_output.adversarial is not None and model_output.adversarial_rows is not None:
+            terms |= {
+                name: self.batch_rows(term, model_output.adversarial_rows, model_output.t.shape[0])
+                for name, term in self.adversarial_terms(model_output.adversarial, step).items()
+            }
 
         return terms
+
+    @staticmethod
+    def batch_rows(term: LossTerm, rows: torch.Tensor, batch_size: int) -> LossTerm:
+        def spread(values: torch.Tensor) -> torch.Tensor:
+            return values.new_zeros(batch_size).index_add(0, rows, values)
+
+        return dataclasses.replace(term, sums=spread(term.sums), counts=spread(term.counts))

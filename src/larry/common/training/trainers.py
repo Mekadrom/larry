@@ -592,10 +592,9 @@ D: Dataset = Dataset,
                         totals = accumulated.setdefault(name, torch.zeros(len(names), 2, device=device))
                         totals.index_add_(0, ids.to(device), row_values)
 
-        overall = {name: _reduce_sum(self.accelerator, values) for name, values in overall.items()}
+        overall, grouped = self.reduced_eval_totals(sorted(weights), overall, groupings, grouped)
         avg_loss = self.log_eval_terms(eval_metrics, overall, weights, "")
         for (prefix, names), accumulated in zip(groupings, grouped, strict=True):
-            accumulated = {name: _reduce_sum(self.accelerator, values) for name, values in accumulated.items()}
             for g, group_name in enumerate(names):
                 self.log_eval_terms(
                     eval_metrics,
@@ -615,6 +614,27 @@ D: Dataset = Dataset,
         self.metrics.batch_metrics(eval_metrics, self.train_state.global_step)
 
         return avg_loss
+
+    def reduced_eval_totals(
+            self,
+            terms: list[str],
+            overall: Mapping[str, torch.Tensor],
+            groupings: list[tuple[str, list[str]]],
+            grouped: list[dict[str, torch.Tensor]],
+    ) -> tuple[dict[str, torch.Tensor], list[dict[str, torch.Tensor]]]:
+        """Sums eval totals across processes with the same collectives on every one, whatever rows each saw."""
+        device = self.accelerator.device
+        reduced = {
+            name: _reduce_sum(self.accelerator, overall.get(name, torch.zeros(2, device=device))) for name in terms
+        }
+        reduced_groups = [
+            {
+                name: _reduce_sum(self.accelerator, accumulated.get(name, torch.zeros(len(names), 2, device=device)))
+                for name in terms
+            }
+            for (_, names), accumulated in zip(groupings, grouped, strict=True)
+        ]
+        return reduced, reduced_groups
 
     def log_eval_terms(
             self,

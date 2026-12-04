@@ -46,6 +46,7 @@ class LarryVocoderOutput(LarryFlowMatchingOutput):
     spectral_estimates: torch.Tensor
     waveform_estimates: torch.Tensor
     adversarial: AdversarialOutput | None = None
+    adversarial_rows: torch.Tensor | None = None
 
 
 class VoiceModel[C: VoiceModelConfig = VoiceModelConfig](LarryModel[C], ABC):

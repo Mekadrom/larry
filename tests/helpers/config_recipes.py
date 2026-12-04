@@ -30,9 +30,9 @@ def _with_overlays(name: str, base: list[str], *overlay_dirs: str) -> dict[str, 
 
 
 TRAINING_RECIPES: dict[str, list[str]] = {
-    **_with_overlays("larry-speech-encoder", ENCODER, "training/voice/ctc/overlays", COMMON_OVERLAYS),
-    **_with_overlays("larry-speech-decoder", DECODER, "training/voice/tts/decoder/overlays", COMMON_OVERLAYS),
-    **_with_overlays("larry-vocoder", VOCODER, "training/voice/vocoder/overlays", COMMON_OVERLAYS),
+    **_with_overlays("larry-speech-encoder", ENCODER, COMMON_OVERLAYS, "training/voice/ctc/overlays"),
+    **_with_overlays("larry-speech-decoder", DECODER, COMMON_OVERLAYS, "training/voice/tts/decoder/overlays"),
+    **_with_overlays("larry-vocoder", VOCODER, COMMON_OVERLAYS, "training/voice/vocoder/overlays"),
     **_with_overlays("larry-image-vae", IMAGE_VAE, "training/image/vae/overlays"),
     "larry-multimodal": ALL_TASKS_MULTIMODAL,
     **{
