@@ -1,0 +1,2 @@
+trainer:
+    clips_per_batch: 48
