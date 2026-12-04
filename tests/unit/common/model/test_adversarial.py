@@ -68,6 +68,34 @@ def test_generator_gradients_can_be_switched_off() -> None:
     assert not output.generator.logits[0].requires_grad
 
 
+@pytest.mark.parametrize("grad_enabled", [True, False])
+def test_without_generator_gradients_the_fake_scores_are_reused_instead_of_recomputed(grad_enabled: bool) -> None:
+    torch.manual_seed(0)
+    head = AdversarialHead(LinearDiscriminator(2))
+    calls: list[int] = []
+    head.discriminator.register_forward_hook(lambda module, inputs, output: calls.append(1))
+    fake = torch.randn(3, 8, requires_grad=True)
+
+    with torch.set_grad_enabled(grad_enabled):
+        output = head(torch.randn(3, 8), fake, generator_gradients=False)
+
+    assert len(calls) == 2
+    for reused, scored in zip(output.generator.logits, output.fake.logits, strict=True):
+        assert torch.equal(reused, scored.detach()) and not reused.requires_grad
+    assert all(not f.requires_grad for features in output.generator.features for f in features)
+
+
+def test_with_generator_gradients_the_frozen_pass_matches_the_discriminators_own_scores() -> None:
+    torch.manual_seed(0)
+    head = AdversarialHead(LinearDiscriminator(2))
+    fake = torch.randn(3, 8, requires_grad=True)
+
+    output = head(torch.randn(3, 8), fake)
+
+    for generator, scored in zip(output.generator.logits, output.fake.logits, strict=True):
+        assert torch.allclose(generator, scored) and generator.requires_grad
+
+
 def test_a_discriminator_set_concatenates_every_head() -> None:
     combined = DiscriminatorSet([LinearDiscriminator(2), LinearDiscriminator(1)])
 
@@ -116,11 +144,13 @@ def test_feature_matching_waits_for_the_generator_term_and_logit_means_are_logge
 
     before, after = terms_owner.adversarial_terms(output, 4), terms_owner.adversarial_terms(output, 5)
 
-    assert set(before) == {"adversarial", "feature_matching", "discriminator", "d_real", "d_fake"}
-    assert before["adversarial"].weight == before["feature_matching"].weight == 0.0
-    assert after["adversarial"].weight == 1.0 and after["feature_matching"].weight == 2.0
-    assert after["d_real"].weight == after["d_fake"].weight == 0.0
-    assert float(after["d_real"].value) == pytest.approx(0.0)
+    assert set(before) == {
+        "gan_generator_loss", "gan_feature_matching_loss", "gan_discriminator_loss", "gan_real_score", "gan_fake_score",
+    }
+    assert before["gan_generator_loss"].weight == before["gan_feature_matching_loss"].weight == 0.0
+    assert after["gan_generator_loss"].weight == 1.0 and after["gan_feature_matching_loss"].weight == 2.0
+    assert after["gan_real_score"].weight == after["gan_fake_score"].weight == 0.0
+    assert float(after["gan_real_score"].value) == pytest.approx(0.0)
 
 
 class Generator(nn.Module):

@@ -87,9 +87,9 @@ class AdversarialTerms:
             features = loss.feature_matching_values(output)
 
         return {
-            "adversarial": self.adversarial_term(generator_weight, loss.generator_values(output)),
-            "feature_matching": self.adversarial_term(feature_weight, features),
-            "discriminator": self.adversarial_term(config.discriminator_weight, loss.discriminator_values(output)),
-            "d_real": self.adversarial_term(0.0, loss.logit_means(output.real)),
-            "d_fake": self.adversarial_term(0.0, loss.logit_means(output.fake)),
+            "gan_generator_loss": self.adversarial_term(generator_weight, loss.generator_values(output)),
+            "gan_feature_matching_loss": self.adversarial_term(feature_weight, features),
+            "gan_discriminator_loss": self.adversarial_term(config.discriminator_weight, loss.discriminator_values(output)),
+            "gan_real_score": self.adversarial_term(0.0, loss.logit_means(output.real)),
+            "gan_fake_score": self.adversarial_term(0.0, loss.logit_means(output.fake)),
         }

@@ -34,7 +34,9 @@ SMALL = VocoderDiscriminatorConfig(
     segment_samples=4096,
 )
 TINY = dataclasses.replace(TINY_VOCODER, discriminator=SMALL)
-GAN_TERMS = {"adversarial", "feature_matching", "discriminator", "d_real", "d_fake"}
+GAN_TERMS = {
+    "gan_generator_loss", "gan_feature_matching_loss", "gan_discriminator_loss", "gan_real_score", "gan_fake_score",
+}
 
 
 def _batch() -> tuple[torch.Tensor, torch.Tensor]:
@@ -126,7 +128,7 @@ def test_weighted_adversarial_terms_train_the_velocity_network_and_never_the_dis
     )
     terms = criterion.loss_terms(output, **batch, step=0)
 
-    (terms["adversarial"].value + terms["feature_matching"].value).backward()
+    (terms["gan_generator_loss"].value + terms["gan_feature_matching_loss"].value).backward()
 
     assert model.backbone.out.weight.grad is not None and model.backbone.out.weight.grad.abs().sum() > 0
     assert all(p.grad is None or p.grad.abs().sum() == 0 for p in model.adversarial.parameters())
@@ -137,7 +139,7 @@ def test_the_discriminator_term_trains_only_the_discriminator() -> None:
     output, batch = _forward(model, adversarial_gradients=False)
     terms = VocoderCriterion(VocoderCriterionConfig(), TINY).loss_terms(output, **batch, step=0)
 
-    terms["discriminator"].value.backward()
+    terms["gan_discriminator_loss"].value.backward()
 
     assert all(p.grad is None for p in model.backbone.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.adversarial.parameters())
@@ -179,8 +181,8 @@ def test_the_trainer_passes_the_step_and_only_asks_for_generator_gradients_once_
     output = trainer._forward_pass({"waveforms": waveforms, "waveform_lengths": lengths})
 
     assert output.terms is not None and set(output.terms) >= GAN_TERMS
-    assert output.terms["adversarial"].weight == (0.1 if gradients else 0.0)
-    assert output.terms["adversarial"].sums.requires_grad == gradients
+    assert output.terms["gan_generator_loss"].weight == (0.1 if gradients else 0.0)
+    assert output.terms["gan_generator_loss"].sums.requires_grad == gradients
 
 
 def test_the_gan_overlays_configure_a_late_least_squares_gan() -> None:
@@ -304,9 +306,9 @@ def test_sampled_fakes_train_the_velocity_network_only_once_the_generator_term_i
     criterion = VocoderCriterion(VocoderCriterionConfig(adversarial_weight=1.0, gan_loss="least_squares"), TINY)
     terms = criterion.loss_terms(output, **batch, step=0)
 
-    assert terms["adversarial"].sums.requires_grad == weighted
+    assert terms["gan_generator_loss"].sums.requires_grad == weighted
     if weighted:
-        terms["adversarial"].value.backward()
+        terms["gan_generator_loss"].value.backward()
         assert model.backbone.out.weight.grad is not None and model.backbone.out.weight.grad.abs().sum() > 0
         assert all(p.grad is None or p.grad.abs().sum() == 0 for p in model.adversarial.parameters())
 
@@ -317,7 +319,7 @@ def test_the_discriminator_trains_on_sampled_fakes_without_touching_the_generato
     output, batch = _forward(model, adversarial_gradients=False)
     terms = VocoderCriterion(VocoderCriterionConfig(), TINY).loss_terms(output, **batch, step=0)
 
-    terms["discriminator"].value.backward()
+    terms["gan_discriminator_loss"].value.backward()
 
     assert all(p.grad is None for p in model.backbone.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.adversarial.parameters())

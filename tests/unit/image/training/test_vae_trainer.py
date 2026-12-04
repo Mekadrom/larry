@@ -69,7 +69,7 @@ def test_a_run_trains_the_vae_and_discriminator_and_logs_every_term(tmp_path: Pa
         assert any(name.startswith(module) for name in changed), module
 
     scalars = trainer.metrics.scalars
-    for term in ("reconstruction", "frequency", "kl", "equivariance", "adversarial", "discriminator"):
+    for term in ("reconstruction", "frequency", "kl", "equivariance", "gan_generator_loss", "gan_discriminator_loss"):
         assert f"train/{term}" in scalars and f"eval/{term}" in scalars and f"eval/{term}/toy" in scalars
     assert "eval/psnr" in scalars and "eval/psnr/toy" in scalars and "viz/psnr" in scalars
     assert any(tag.endswith("/reconstruction") for tag in trainer.metrics.images)

@@ -63,17 +63,21 @@ def test_every_term_is_logged_and_zero_weights_carry_no_gradient() -> None:
 
     assert set(terms) == {
         "reconstruction", "frequency", "kl", "equivariance",
-        "adversarial", "feature_matching", "discriminator", "d_real", "d_fake",
+        "gan_generator_loss", "gan_feature_matching_loss", "gan_discriminator_loss", "gan_real_score", "gan_fake_score",
     }
     assert all(torch.isfinite(term.value) for term in terms.values())
-    for name in ("frequency", "equivariance", "adversarial", "feature_matching", "d_real", "d_fake"):
+    unweighted = (
+        "frequency", "equivariance", "gan_generator_loss", "gan_feature_matching_loss",
+        "gan_real_score", "gan_fake_score",
+    )
+    for name in unweighted:
         assert terms[name].weight == 0 and not terms[name].sums.requires_grad, name
 
 
 def test_the_adversarial_term_trains_the_decoder_but_never_the_discriminator() -> None:
     model, terms = _terms(ImageVAECriterionConfig(adversarial_weight=1.0))
 
-    terms["adversarial"].value.backward()
+    terms["gan_generator_loss"].value.backward()
 
     assert all(p.grad is None or p.grad.abs().sum() == 0 for p in model.adversarial.parameters())
     assert _has_gradient(model.decoder)
@@ -82,7 +86,7 @@ def test_the_adversarial_term_trains_the_decoder_but_never_the_discriminator() -
 def test_the_discriminator_term_trains_only_the_discriminator() -> None:
     model, terms = _terms(ImageVAECriterionConfig())
 
-    terms["discriminator"].value.backward()
+    terms["gan_discriminator_loss"].value.backward()
 
     assert all(p.grad is None for p in model.decoder.parameters())
     assert _has_gradient(model.adversarial)
@@ -101,9 +105,9 @@ def test_the_shared_hinge_terms_match_the_original_formulas() -> None:
     original_discriminator = 0.5 * (
         torch.relu(1 - real).flatten(1).mean(dim=1) + torch.relu(1 + fake).flatten(1).mean(dim=1)
     )
-    assert torch.allclose(terms["discriminator"].sums, original_discriminator)
-    assert torch.allclose(terms["adversarial"].sums, -fake.flatten(1).mean(dim=1))
-    assert terms["feature_matching"].weight == 0.0
+    assert torch.allclose(terms["gan_discriminator_loss"].sums, original_discriminator)
+    assert torch.allclose(terms["gan_generator_loss"].sums, -fake.flatten(1).mean(dim=1))
+    assert terms["gan_feature_matching_loss"].weight == 0.0
 
 
 def test_the_adversarial_weight_starts_at_the_configured_step() -> None:

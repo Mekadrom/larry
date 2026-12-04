@@ -15,6 +15,12 @@ class DiscriminatorOutput:
     def __add__(self, other: DiscriminatorOutput) -> DiscriminatorOutput:
         return DiscriminatorOutput(logits=self.logits + other.logits, features=self.features + other.features)
 
+    def detached(self) -> DiscriminatorOutput:
+        return DiscriminatorOutput(
+            logits=[logits.detach() for logits in self.logits],
+            features=[[feature.detach() for feature in features] for features in self.features],
+        )
+
 
 class Discriminator(nn.Module, ABC):
     @abstractmethod
@@ -56,14 +62,11 @@ class AdversarialHead(nn.Module):
         return functional_call(self.discriminator, parameters, (x,))
 
     def forward(self, real: torch.Tensor, fake: torch.Tensor, generator_gradients: bool = True) -> AdversarialOutput:
-        with torch.set_grad_enabled(generator_gradients and torch.is_grad_enabled()):
-            generator = self.frozen(fake)
+        fake_output = self.discriminator(fake.detach())
+        trains_generator = generator_gradients and torch.is_grad_enabled()
+        generator = self.frozen(fake) if trains_generator else fake_output.detached()
 
-        return AdversarialOutput(
-            real=self.discriminator(real),
-            fake=self.discriminator(fake.detach()),
-            generator=generator,
-        )
+        return AdversarialOutput(real=self.discriminator(real), fake=fake_output, generator=generator)
 
     @staticmethod
     def prefixes(model: nn.Module) -> list[str]:
