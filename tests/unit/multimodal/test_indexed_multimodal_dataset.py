@@ -2,7 +2,6 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pytest
 import torch
 
@@ -11,48 +10,7 @@ from larry.multimodal.config.data.data_configs import MultimodalSourceConfig
 from larry.multimodal.data.dataloading.dataloading import PretrainingMultimodalCollator
 from larry.multimodal.data.dataloading.indexed_multimodal_dataset import IndexedMultimodalDataset
 from tests.helpers.common import write_parquet_split
-
-TEXTS = {
-    "voice_text": ["say this", "hello there friend"],
-    "text_voice": ["a cat on a mat", "say"],
-    "text_image": ["a cat", "hello"],
-    "image_text": ["a mat", "say this out loud"],
-    "text_only": ["hello there friend", "say this out loud"],
-}
-UNITS = [[4, 5, 6], [1, 2, 3, 4, 5]]
-SHAPES = [[3, 2, 4], [3, 4, 6]]
-
-
-def task_columns(task: str, tokenizer: Any | None = None) -> dict[str, list[Any]]:
-    texts = TEXTS[task]
-    columns: dict[str, list[Any]] = {"id": [f"{task}-{i}" for i in range(len(texts))], "text": texts}
-    if "voice" in task:
-        columns["unit_ids"] = UNITS
-    if "image" in task:
-        columns["latents"] = [np.arange(np.prod(shape), dtype=np.float32).tolist() for shape in SHAPES]
-        columns["latent_shape"] = SHAPES
-    if tokenizer is not None:
-        columns["text_tokens"] = [len(tokenizer.encode(text)) for text in texts]
-    return columns
-
-
-def source_configs(root: Path, tasks: list[str], with_tokens: bool = False) -> list[MultimodalSourceConfig]:
-    return [
-        MultimodalSourceConfig(
-            name=task,
-            index_path=str(root / task),
-            task=task,
-            text_tokens_column="text_tokens" if with_tokens else None,
-        )
-        for task in tasks
-    ]
-
-
-def write_sources(root: Path, tasks: list[str], tokenizer: Any | None = None) -> list[MultimodalSourceConfig]:
-    for task in tasks:
-        write_parquet_split(root / task, "train", task_columns(task, tokenizer))
-    return source_configs(root, tasks, with_tokens=tokenizer is not None)
-
+from tests.helpers.multimodal_builders import TEXTS, UNITS, task_columns, write_sources
 
 def load(configs: list[MultimodalSourceConfig], **kwargs: Any) -> IndexedMultimodalDataset:
     indexes = [load_index(config) for config in configs]

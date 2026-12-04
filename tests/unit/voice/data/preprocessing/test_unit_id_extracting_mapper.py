@@ -11,20 +11,16 @@ from larry.voice.data.preprocessing import voice_mappers
 from larry.voice.data.preprocessing.voice_mappers import LarrySpeechEncoderUnitIdExtractingMapper
 from larry.voice.model.speech_encoder import SpeechEncoderModel
 from larry.voice.utils import bytes_to_waveforms
-from tests.helpers.audio import wav
+from tests.helpers.audio import wav_audio
 from tests.helpers.common import provenance
-from tests.helpers.voice import tiny_speech_encoder_config
+from tests.helpers.voice import saved_speech_encoder, tiny_speech_encoder_config
 
 TINY_ENCODER = tiny_speech_encoder_config(8, fsq_levels=[3, 3, 3, 3])
 
 
 @pytest.fixture
 def checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    torch.manual_seed(0)
-    path = tmp_path / "encoder"
-    SpeechEncoderModel(TINY_ENCODER).save_pretrained(path)
-    monkeypatch.setitem(voice_mappers._ENCODERS, str(path), SpeechEncoderModel.from_pretrained(path))
-    return str(path)
+    return saved_speech_encoder(tmp_path / "encoder", monkeypatch, TINY_ENCODER)
 
 
 def _mapper(checkpoint: str, **overrides: object) -> LarrySpeechEncoderUnitIdExtractingMapper:
@@ -32,10 +28,6 @@ def _mapper(checkpoint: str, **overrides: object) -> LarrySpeechEncoderUnitIdExt
         **{"speech_encoder_checkpoint_path": checkpoint, "num_proc": 1, "cache_results": False, **overrides}
     )
     return LarrySpeechEncoderUnitIdExtractingMapper(provenance(), config)
-
-
-def _audio(seconds: float, frequency: float = 300) -> dict[str, object]:
-    return {"bytes": wav(seconds, 16000, frequency=frequency), "path": None}
 
 
 def _reference(checkpoint: str, audio: dict[str, object]) -> np.ndarray:
@@ -47,7 +39,7 @@ def _reference(checkpoint: str, audio: dict[str, object]) -> np.ndarray:
 
 
 def test_each_example_gets_a_1d_int16_array_cropped_to_its_own_frame_length(checkpoint: str) -> None:
-    out = _mapper(checkpoint).preprocess_batch({"audio": [_audio(2.0), _audio(0.5), _audio(1.2)]})
+    out = _mapper(checkpoint).preprocess_batch({"audio": [wav_audio(2.0), wav_audio(0.5), wav_audio(1.2)]})
 
     unit_ids, frame_lengths = out["unit_ids"], out["frame_lengths"]
     assert [u.ndim for u in unit_ids] == [1, 1, 1]
@@ -57,7 +49,7 @@ def test_each_example_gets_a_1d_int16_array_cropped_to_its_own_frame_length(chec
 
 
 def test_unit_ids_match_tokenizing_each_clip_alone(checkpoint: str) -> None:
-    clips = [_audio(2.0, 220), _audio(0.5, 440), _audio(1.2, 330)]
+    clips = [wav_audio(2.0, frequency=220), wav_audio(0.5, frequency=440), wav_audio(1.2, frequency=330)]
 
     out = _mapper(checkpoint).preprocess_batch({"audio": clips})
 
@@ -66,7 +58,7 @@ def test_unit_ids_match_tokenizing_each_clip_alone(checkpoint: str) -> None:
 
 
 def test_unit_ids_lie_in_the_fsq_codebook(checkpoint: str) -> None:
-    out = _mapper(checkpoint).preprocess_batch({"audio": [_audio(1.0, 200), _audio(0.7, 900)]})
+    out = _mapper(checkpoint).preprocess_batch({"audio": [wav_audio(1.0, frequency=200), wav_audio(0.7, frequency=900)]})
 
     ids = np.concatenate(out["unit_ids"])
     assert ids.min() >= 0
@@ -88,14 +80,14 @@ def test_columns_follow_the_config() -> None:
 def test_renamed_columns_are_read_and_written(checkpoint: str) -> None:
     mapper = _mapper(checkpoint, audio_column="clip", unit_ids_output_column="units", frame_lengths_output_column="n")
 
-    out = mapper.preprocess_batch({"clip": [_audio(1.0)]})
+    out = mapper.preprocess_batch({"clip": [wav_audio(1.0)]})
 
     assert set(out) == {"units", "n"}
     assert len(out["units"][0]) == out["n"][0]
 
 
 def test_mapping_a_dataset_keeps_other_columns_and_stores_typed_features(checkpoint: str) -> None:
-    clips = [_audio(1.5), _audio(0.4), _audio(0.9)]
+    clips = [wav_audio(1.5), wav_audio(0.4), wav_audio(0.9)]
     dataset = Dataset.from_dict({"id": ["a", "b", "c"], "audio": clips}).cast_column("audio", Audio(decode=False))
 
     out = _mapper(checkpoint, num_proc=None).preprocess_dataset(dataset)
@@ -113,7 +105,7 @@ def test_mapper_fingerprint_does_not_change_once_the_encoder_is_loaded(checkpoin
     mapper = _mapper(checkpoint)
     before = Hasher.hash(mapper._preprocess_columns)
 
-    mapper.preprocess_batch({"audio": [_audio(0.5)]})
+    mapper.preprocess_batch({"audio": [wav_audio(0.5)]})
 
     assert Hasher.hash(mapper._preprocess_columns) == before
 
@@ -157,7 +149,7 @@ def test_the_encoder_is_placed_on_the_cpu_when_no_gpu_is_available(
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
     mapper = _mapper(str(path))
 
-    out = mapper.preprocess_batch({"audio": [_audio(0.5)]})
+    out = mapper.preprocess_batch({"audio": [wav_audio(0.5)]})
 
     assert mapper.device == torch.device("cpu")
     assert next(voice_mappers._ENCODERS[str(path)].parameters()).device == torch.device("cpu")

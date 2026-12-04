@@ -65,6 +65,16 @@ def _length_mapper(input_column: str = "text", **kwargs: Any) -> LengthMapper:
     return LengthMapper(provenance(), config)
 
 
+def _upper_mapper(output_column: str, **kwargs: Any) -> UpperMapper:
+    config = SingleColumnMapperConfig(**_base(input_column="text", output_column=output_column, **kwargs))
+    return UpperMapper(provenance(), config)
+
+
+def _pair_mapper(**kwargs: Any) -> PairMapper:
+    config = MapperConfig(**_base(input_columns=["a", "b"], output_columns=["total", "label"], **kwargs))
+    return PairMapper(provenance(), config)
+
+
 @pytest.fixture
 def saved_source(tmp_path: Path) -> Path:
     _dataset().save_to_disk(tmp_path / "source")
@@ -99,9 +109,7 @@ def test_remove_columns_can_name_columns_the_mapper_does_not_read() -> None:
 
 
 def test_in_place_output_replaces_the_input_column() -> None:
-    mapper = UpperMapper(provenance(), SingleColumnMapperConfig(**_base(input_column="text", output_column="text")))
-
-    out = mapper.preprocess_dataset(_dataset())
+    out = _upper_mapper("text").preprocess_dataset(_dataset())
 
     assert sorted(out.column_names) == ["audio", "speaker", "text"]
     assert out["text"] == ["X", "YY", "ZZZ", "WWWW", "VVVVV"]
@@ -164,11 +172,8 @@ def test_null_in_unrelated_column_does_not_trigger_filtering() -> None:
 
 def test_multi_column_mapper_reads_and_writes_configured_columns() -> None:
     dataset = Dataset.from_dict({"a": [1, 2, None], "b": [10, 20, 30], "audio": [b"x", b"y", b"z"]})
-    mapper = PairMapper(provenance(), MapperConfig(
-        **_base(input_columns=["a", "b"], output_columns=["total", "label"])
-    ))
 
-    out = mapper.preprocess_dataset(dataset)
+    out = _pair_mapper().preprocess_dataset(dataset)
 
     assert sorted(out.column_names) == sorted(["a", "b", "audio", "total", "label"])
     assert out["total"] == [11, 22, None]
@@ -177,11 +182,8 @@ def test_multi_column_mapper_reads_and_writes_configured_columns() -> None:
 
 def test_multi_column_mapper_filters_rows_with_a_null_in_any_output() -> None:
     dataset = Dataset.from_dict({"a": [1, 2, None], "b": [10, None, 30]})
-    mapper = PairMapper(provenance(), MapperConfig(
-        **_base(input_columns=["a", "b"], output_columns=["total", "label"], filter_null_outputs=True)
-    ))
 
-    out = mapper.preprocess_dataset(dataset)
+    out = _pair_mapper(filter_null_outputs=True).preprocess_dataset(dataset)
 
     assert out["a"] == [1]
 
@@ -243,9 +245,8 @@ def test_columns_removed_from_a_filtered_source_are_not_rewritten(saved_source: 
 
 def test_chained_mappers_on_disk_backed_data_survive_multiprocess_sharding(saved_source: Path) -> None:
     dataset = load_from_disk(saved_source)
-    upper = SingleColumnMapperConfig(**_base(input_column="text", output_column="upper", cache_results=True))
 
-    dataset = UpperMapper(provenance(), upper).preprocess_dataset(dataset)
+    dataset = _upper_mapper("upper", cache_results=True).preprocess_dataset(dataset)
     dataset = _length_mapper(input_column="upper", num_proc=2, cache_results=True).preprocess_dataset(dataset)
 
     assert dataset.column_names == ["audio", "text", "speaker", "upper", "n"]

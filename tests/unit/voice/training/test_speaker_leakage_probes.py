@@ -13,15 +13,11 @@ from larry.voice.training.voice_callbacks import PooledActivations, SpeakerLeaka
 from larry.voice.training.voice_trainers import SpeechEncoderTrainer
 from tests.helpers.common import uninitialized
 from tests.helpers.voice import tiny_speech_encoder_config
+from tests.helpers.voice_training import cpu_accelerator
 
 
 def _fake_trainer(model: nn.Module | None = None, is_main_process: bool = True) -> Any:
-    return SimpleNamespace(
-        model=model,
-        accelerator=SimpleNamespace(
-            unwrap_model=lambda m: m, device=torch.device("cpu"), is_main_process=is_main_process
-        ),
-    )
+    return SimpleNamespace(model=model, accelerator=cpu_accelerator(is_main_process=is_main_process))
 
 
 def _callback(trainer: Any = None, **kwargs: Any) -> SpeakerLeakageProbesCallback:

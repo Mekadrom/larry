@@ -1,42 +1,14 @@
 import pickle
-from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pytest
-import sentencepiece
 import torch
 from PIL import Image
 
-from larry.multimodal.config.data.dataloading.dataloading_configs import PretrainingMultimodalCollatorConfig
-from larry.multimodal.config.processor_configs import LarryProcessorConfig
 from larry.multimodal.data.dataloading.dataloading import PretrainingMultimodalCollator
 from larry.multimodal.processor import processor as P
-from larry.multimodal.processor.processor import ImagePlaceholder, LarryMultimodalPretrainProcessor, VoicePlaceholder
-
-
-@pytest.fixture(scope="module")
-def collator(tmp_path_factory: pytest.TempPathFactory) -> PretrainingMultimodalCollator:
-    root: Path = tmp_path_factory.mktemp("collator")
-    (root / "text.txt").write_text("\n".join(["hello there friend", "say this out loud", "a cat on a mat"] * 40))
-    sentencepiece.SentencePieceTrainer.train(
-        input=str(root / "text.txt"),
-        model_prefix=str(root / "sp"),
-        vocab_size=24,
-        character_coverage=1.0,
-        bos_id=-1,
-        eos_id=-1,
-        pad_id=-1,
-        minloglevel=2,
-    )
-    config = LarryProcessorConfig(text_tokenizer_model_file_path=str(root / "sp.model"))
-    LarryMultimodalPretrainProcessor(config).save_pretrained(root / "processor")
-    collator_config = PretrainingMultimodalCollatorConfig(processor_model_path=str(root / "processor"))
-    return PretrainingMultimodalCollator(collator_config)
-
-
-def _special(collator: PretrainingMultimodalCollator, offset: int) -> int:
-    return collator.processor.text_tokenizer.vocab_size() + offset
+from larry.multimodal.processor.processor import ImagePlaceholder, VoicePlaceholder
+from tests.helpers.multimodal_builders import special
 
 
 def _items() -> list[dict[str, Any]]:
@@ -63,25 +35,25 @@ def test_rows_match_the_processor_once_placeholders_are_stretched(collator: Pret
     length = int(out["input_lengths"][2])
     assert out["input_ids"][2, :length].tolist() == text_only.text_token_ids
     assert out["loss_mask"][2, :length].tolist() == text_only.loss_mask
-    assert all(out["input_ids"][row, int(out["input_lengths"][row]) - 1] == _special(collator, P.EOS) for row in range(3))
+    assert all(out["input_ids"][row, int(out["input_lengths"][row]) - 1] == special(collator, P.EOS) for row in range(3))
 
 
 def test_a_voice_placeholder_is_stretched_to_one_position_per_unit(collator: PretrainingMultimodalCollator) -> None:
     out = collator(_items())
 
-    vph = out["input_ids"] == _special(collator, P.VPH)
+    vph = out["input_ids"] == special(collator, P.VPH)
     assert vph.sum(dim=1).tolist() == [3, 0, 0]
     assert (out["modality_ids"][vph] == VoicePlaceholder.modality_id).all()
     assert out["loss_mask"][0][vph[0]].all()
     positions = vph[0].nonzero().flatten()
-    assert out["input_ids"][0, positions[0] - 1] == _special(collator, P.BOV)
-    assert out["input_ids"][0, positions[-1] + 1] == _special(collator, P.EOV)
+    assert out["input_ids"][0, positions[0] - 1] == special(collator, P.BOV)
+    assert out["input_ids"][0, positions[-1] + 1] == special(collator, P.EOV)
 
 
 def test_an_image_placeholder_is_stretched_to_one_position_per_patch(collator: PretrainingMultimodalCollator) -> None:
     out = collator(_items())
 
-    iph = out["input_ids"] == _special(collator, P.IPH)
+    iph = out["input_ids"] == special(collator, P.IPH)
     assert iph.sum(dim=1).tolist() == [0, (6 // 2) * (4 // 2), 0]
     assert (out["modality_ids"][iph] == ImagePlaceholder.modality_id).all()
     assert not out["loss_mask"][1][iph[1]].any()
@@ -96,7 +68,7 @@ def test_unit_ids_line_up_with_the_stretched_voice_positions_in_row_major_order(
 
     units = out["voice_unit_ids"]
     valid = torch.arange(units.shape[1]) < out["voice_unit_id_lengths"][:, None]
-    vph = out["input_ids"] == _special(collator, P.VPH)
+    vph = out["input_ids"] == special(collator, P.VPH)
     assert out["voice_unit_id_lengths"].tolist() == [3, 0, 0, 2]
     assert units[valid].tolist() == [4, 5, 6, 7, 8]
     assert int(vph.sum()) == int(valid.sum())
@@ -146,4 +118,4 @@ def test_latent_images_are_padded_with_their_own_channel_count(collator: Pretrai
     assert out["images"].shape == (2, 16, 4, 6)
     assert torch.equal(out["images"][0], latent)
     assert out["image_sizes"].tolist() == [[6, 4], [2, 2]]
-    assert (out["input_ids"] == _special(collator, P.IPH)).sum(dim=1).tolist() == [6, 1]
+    assert (out["input_ids"] == special(collator, P.IPH)).sum(dim=1).tolist() == [6, 1]

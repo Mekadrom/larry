@@ -1,11 +1,9 @@
-import dataclasses
 
 import pytest
 import torch
 
 from larry.voice.criteria.spectral import MultiResolutionSTFTLoss
-from larry.voice.model.vocoder import LarryVocoder
-from tests.unit.voice.model.test_vocoder import TINY
+from tests.helpers.voice import tiny_vocoder
 
 
 @pytest.mark.parametrize("chunk_rows", [1, 3, 64])
@@ -22,9 +20,8 @@ def test_chunked_spectral_loss_matches_the_whole_batch(chunk_rows: int) -> None:
 
 @pytest.mark.parametrize("chunk_rows", [1, 2, 128])
 def test_chunked_one_step_waveforms_match_the_whole_batch(chunk_rows: int) -> None:
-    torch.manual_seed(0)
-    whole = LarryVocoder(dataclasses.replace(TINY, istft_chunk_rows=10_000)).eval()
-    chunked = LarryVocoder(dataclasses.replace(TINY, istft_chunk_rows=chunk_rows)).eval()
+    whole = tiny_vocoder(istft_chunk_rows=10_000).eval()
+    chunked = tiny_vocoder(istft_chunk_rows=chunk_rows).eval()
     chunked.load_state_dict(whole.state_dict())
     xt, velocity = torch.randn(5, 2 * whole.n_bins, 40), torch.randn(5, 2 * whole.n_bins, 40)
     t = torch.rand(5)

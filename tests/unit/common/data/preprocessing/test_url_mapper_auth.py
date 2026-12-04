@@ -5,9 +5,8 @@ import pytest
 import requests
 
 import larry.common.data.preprocessing.url_mappers as url_mappers
-from larry.common.config.data.preprocessing.mapper_configs import UrlBytesMapperConfig
 from larry.common.data.preprocessing.url_mappers import UrlBytesMapper
-from tests.helpers.common import provenance
+from tests.helpers.common_http import http_response, serve, url_bytes_mapper
 
 TOKEN = "s3cret-token"
 
@@ -23,37 +22,20 @@ def _mapper(tmp_path: Path, token: str | None = TOKEN, **overrides: Any) -> UrlB
     if token is not None:
         path.write_text(f"{token}\n")
 
-    config = UrlBytesMapperConfig(**{
-        "download_cache_dir": str(tmp_path / "cache"), "busy_wait": 0.0, "max_retries": 0,
+    return url_bytes_mapper(tmp_path, **{
+        "busy_wait": 0.0, "max_retries": 0,
         "bearer_token_env_var": "WIKIMEDIA_ACCESS_TOKEN", "bearer_token_file": str(path),
         "bearer_token_hosts": ["wikimedia.org"], **overrides,
     })
-    return UrlBytesMapper(provenance(), config)
 
 
-def _response(status: int = 200) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status
-    response._content = b"payload"
-    return response
-
-
-def _capture(mapper: UrlBytesMapper, monkeypatch: pytest.MonkeyPatch, status: int = 200) -> list[dict[str, str]]:
-    sent: list[dict[str, str]] = []
-    session = requests.Session()
-
-    def get(url: str, timeout: float, headers: dict[str, str]) -> requests.Response:
-        sent.append(headers)
-        return _response(status)
-
-    monkeypatch.setattr(session, "get", get)
-    monkeypatch.setattr(mapper, "_lazy_get_session", lambda: session)
-    return sent
+def _unauthenticated(tmp_path: Path) -> UrlBytesMapper:
+    return _mapper(tmp_path, max_retries=1, bearer_token_env_var=None, bearer_token_file=None, bearer_token_hosts=[])
 
 
 def test_the_token_goes_only_to_configured_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mapper = _mapper(tmp_path)
-    sent = _capture(mapper, monkeypatch)
+    sent = serve(mapper, monkeypatch, http_response())
 
     for url in ("https://upload.wikimedia.org/a.jpg", "https://wikimedia.org/b.jpg",
                 "https://example.org/c.jpg", "https://notwikimedia.org/d.jpg"):
@@ -93,7 +75,7 @@ def test_a_token_without_hosts_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize("status", [401, 403])
 def test_a_rejected_token_stops_preprocessing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     mapper = _mapper(tmp_path)
-    _capture(mapper, monkeypatch, status)
+    serve(mapper, monkeypatch, http_response(status))
 
     with pytest.raises(ValueError, match="bearer token") as error:
         mapper.preprocess_example("https://upload.wikimedia.org/a.jpg")
@@ -117,31 +99,14 @@ def test_the_token_stays_out_of_the_mappers_state(tmp_path: Path) -> None:
 
 
 def test_a_connection_reset_mid_body_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    mapper = _mapper(tmp_path, max_retries=1, bearer_token_env_var=None, bearer_token_file=None, bearer_token_hosts=[])
-    session = requests.Session()
-    attempts = iter([requests.exceptions.ChunkedEncodingError("Connection broken"), _response()])
-
-    def get(url: str, timeout: float, headers: dict[str, str]) -> requests.Response:
-        outcome = next(attempts)
-        if isinstance(outcome, Exception):
-            raise outcome
-
-        return outcome
-
-    monkeypatch.setattr(session, "get", get)
-    monkeypatch.setattr(mapper, "_lazy_get_session", lambda: session)
+    mapper = _unauthenticated(tmp_path)
+    serve(mapper, monkeypatch, requests.exceptions.ChunkedEncodingError("Connection broken"), http_response())
 
     assert mapper.preprocess_example("https://example.org/a.jpg") == b"payload"
 
 
 def test_a_connection_that_keeps_resetting_drops_the_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    mapper = _mapper(tmp_path, max_retries=1, bearer_token_env_var=None, bearer_token_file=None, bearer_token_hosts=[])
-    session = requests.Session()
-
-    def get(url: str, timeout: float, headers: dict[str, str]) -> requests.Response:
-        raise requests.exceptions.ChunkedEncodingError("Connection broken")
-
-    monkeypatch.setattr(session, "get", get)
-    monkeypatch.setattr(mapper, "_lazy_get_session", lambda: session)
+    mapper = _unauthenticated(tmp_path)
+    serve(mapper, monkeypatch, requests.exceptions.ChunkedEncodingError("Connection broken"))
 
     assert mapper.preprocess_example("https://example.org/a.jpg") is None

@@ -2,8 +2,7 @@ import pytest
 import torch
 
 from larry.voice.model.speech_decoder import chunk_attention_mask
-from tests.unit.voice.model.test_speech_decoder import _batch
-from tests.unit.voice.model.test_speech_decoder import _model as tiny_decoder
+from tests.helpers.voice import backbone_arguments, speech_decoder_batch, tiny_speech_decoder, with_active_output
 
 UPSAMPLE = 4
 
@@ -20,8 +19,8 @@ def test_chunk_masks_see_their_own_and_earlier_chunks_only() -> None:
 
 
 def test_each_unit_upsamples_to_exactly_its_own_frames() -> None:
-    model = tiny_decoder().eval()
-    unit_ids, lengths = _batch()["unit_ids"][:1], torch.tensor([25])
+    model = tiny_speech_decoder().eval()
+    unit_ids, lengths = speech_decoder_batch()["unit_ids"][:1], torch.tensor([25])
     changed = unit_ids.clone()
     changed[0, 10] = (changed[0, 10] + 1) % 81
 
@@ -38,8 +37,8 @@ def test_each_unit_upsamples_to_exactly_its_own_frames() -> None:
 
 @pytest.mark.parametrize("chunk_units", [3, 6])
 def test_later_units_never_change_earlier_unit_conditioning(chunk_units: int) -> None:
-    model = tiny_decoder().eval()
-    unit_ids, lengths = _batch()["unit_ids"][:1], torch.tensor([25])
+    model = tiny_speech_decoder().eval()
+    unit_ids, lengths = speech_decoder_batch()["unit_ids"][:1], torch.tensor([25])
     boundary = 2 * chunk_units
     changed = unit_ids.clone()
     changed[0, boundary:] = (changed[0, boundary:] + 5) % 81
@@ -54,13 +53,8 @@ def test_later_units_never_change_earlier_unit_conditioning(chunk_units: int) ->
     assert not torch.allclose(full_a[..., : boundary * UPSAMPLE], full_b[..., : boundary * UPSAMPLE], atol=1e-6)
 
 
-def _active(model: torch.nn.Module) -> torch.nn.Module:
-    torch.nn.init.normal_(model.backbone.out.weight, std=0.1)  # type: ignore[union-attr]
-    return model
-
-
 def test_the_velocity_network_never_looks_past_the_current_chunk() -> None:
-    model = _active(tiny_decoder().eval())
+    model = with_active_output(tiny_speech_decoder().eval())
     torch.manual_seed(1)
     frames, chunk_frames = 40, 8
     xt, unit_cond = torch.randn(1, 80, frames), torch.randn(1, 80, frames)
@@ -82,8 +76,8 @@ def test_the_velocity_network_never_looks_past_the_current_chunk() -> None:
 
 
 def test_chunked_generation_keeps_earlier_mels_when_later_units_change() -> None:
-    model = _active(tiny_decoder().eval())
-    batch = _batch()
+    model = with_active_output(tiny_speech_decoder().eval())
+    batch = speech_decoder_batch()
     unit_ids, lengths, speakers = batch["unit_ids"][:1], torch.tensor([25]), batch["speaker_ids"][:1]
     changed = unit_ids.clone()
     changed[0, 12:] = (changed[0, 12:] + 7) % 81
@@ -102,7 +96,7 @@ def test_chunked_generation_keeps_earlier_mels_when_later_units_change() -> None
 
 @pytest.mark.parametrize(("rate", "expected"), [(1.0, {None}), (0.0, {6, 12, 25})])
 def test_training_mixes_full_context_and_chunk_sizes(rate: float, expected: set[int | None]) -> None:
-    model = tiny_decoder(full_context_rate=rate)
+    model = tiny_speech_decoder(full_context_rate=rate)
     torch.manual_seed(0)
 
     seen = {model.sample_chunk_units() for _ in range(200)}
@@ -111,13 +105,11 @@ def test_training_mixes_full_context_and_chunk_sizes(rate: float, expected: set[
 
 
 def test_training_uses_chunk_masks_and_eval_uses_full_context() -> None:
-    model = tiny_decoder(full_context_rate=0.0, cfg_dropout_rate=0.0, f0_dropout_rate=0.0)
-    masks: list[torch.Tensor | None] = []
-    backbone = model.backbone.forward
-    model.backbone.forward = lambda *a: masks.append(a[7]) or backbone(*a)  # type: ignore[method-assign]
+    model = tiny_speech_decoder(full_context_rate=0.0, cfg_dropout_rate=0.0, f0_dropout_rate=0.0)
+    masks = backbone_arguments(model, 7)
 
-    model.train()(**_batch())
-    model.eval()(**_batch())
+    model.train()(**speech_decoder_batch())
+    model.eval()(**speech_decoder_batch())
 
     assert masks[0] is not None and masks[0].dim() == 4
     assert masks[1] is None

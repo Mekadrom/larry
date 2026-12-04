@@ -1,67 +1,25 @@
-import contextlib
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 import torch
 from datasets import Dataset
 
-from larry.voice.config.data.voice_data_configs import SpeechSourceConfig
-from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
 from larry.voice.data.dataloading.indexed_speech_dataset import IndexedSpeechDataset
 from larry.voice.data.dataloading.voice_dataloading import WaveformCollator
 from larry.voice.features.world import WorldFeatures
-from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.training.voice_trainers import VocoderTrainer
 from larry.voice.training.voice_viz_callbacks import VocoderVizCallback
-from tests.helpers.audio import wav
-from tests.helpers.common import uninitialized
-from tests.unit.voice.training.test_intelligibility_probe import echo_probe
-
-
-class RecordingMetrics:
-    def __init__(self) -> None:
-        self.audio: dict[str, torch.Tensor] = {}
-        self.figures: list[str] = []
-        self.scalars: dict[str, float] = {}
-
-    def add_audio(self, tag: str, waveform: torch.Tensor, step: int, **kwargs: Any) -> None:
-        self.audio[tag] = waveform
-
-    def add_figure(self, tag: str, figure: Any, step: int, **kwargs: Any) -> None:
-        self.figures.append(tag)
-
-    def add_scalar(self, tag: str, value: float, step: int, **kwargs: Any) -> None:
-        self.scalars[tag] = value
+from tests.helpers.voice import clip_columns, source_configs, tiny_vocoder
+from tests.helpers.voice_training import WaveformRecordingMetrics, echo_probe, eval_trainer
 
 
 def _dataset(name: str, seconds: list[float]) -> Dataset:
-    return Dataset.from_dict({
-        "id": [f"{name}{i}" for i in range(len(seconds))],
-        "audio": [{"bytes": wav(s, 16_000, frequency=200 + 90 * i), "path": None} for i, s in enumerate(seconds)],
-        "duration_s": seconds,
-        "text_normalized": [f"LEN {int(s * 16_000)}" for s in seconds],
-    })
+    return Dataset.from_dict(clip_columns(name, seconds, frequency=200, frequency_step=90))
 
 
-def _callback(probe: bool = False) -> tuple[VocoderVizCallback, RecordingMetrics]:
-    torch.manual_seed(0)
-    configs = [SpeechSourceConfig(name="a", index_path="a"), SpeechSourceConfig(name="b", index_path="b")]
+def _callback(probe: bool = False) -> tuple[VocoderVizCallback, WaveformRecordingMetrics]:
+    configs = source_configs()
     dataset = IndexedSpeechDataset(configs, [_dataset("a", [1.3, 0.6]), _dataset("b", [0.9])], [None, None], 16_000)
-    metrics = RecordingMetrics()
-    trainer = uninitialized(
-        VocoderTrainer,
-        _model=LarryVocoder(LarryVocoderConfig(d_model=32, d_inner=64, n_layers=2)),
-        _config=SimpleNamespace(mixture_config=SimpleNamespace(eval_sources=configs)),
-        metrics=metrics,
-        eval_loader=SimpleNamespace(dataset=dataset),
-        accelerator=SimpleNamespace(
-            is_main_process=True,
-            device=torch.device("cpu"),
-            unwrap_model=lambda m: m,
-            autocast=contextlib.nullcontext,
-        ),
-    )
+    trainer, metrics = eval_trainer(VocoderTrainer, tiny_vocoder(), configs, dataset)
     intelligibility = echo_probe(dataset, ["a", "b"], WaveformCollator()) if probe else None
     callback = VocoderVizCallback(
         trainer, viz_steps=10, generation_steps=2, step_sweep=(1, 2), intelligibility=intelligibility

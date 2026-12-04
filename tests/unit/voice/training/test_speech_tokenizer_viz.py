@@ -10,6 +10,7 @@ from larry.voice.utils import collapse_ctc_emissions
 from tests.helpers.common import uninitialized
 from tests.helpers.metrics import RecordingMetrics
 from tests.helpers.voice import LETTERS, CharTokenizer, clip_dataset, tiny_speech_encoder, toy_source
+from tests.helpers.voice_training import cpu_accelerator
 
 
 def test_frame_seconds_matches_the_encoder_frame_rate() -> None:
@@ -43,12 +44,7 @@ def test_viz_logs_audio_once_and_alignments_for_every_example_each_time(tmp_path
     metrics = RecordingMetrics(str(tmp_path))
     trainer = uninitialized(
         SpeechEncoderTrainer,
-        accelerator=SimpleNamespace(
-            is_main_process=True,
-            device=torch.device("cpu"),
-            unwrap_model=lambda m: m,
-            autocast=torch.no_grad,
-        ),
+        accelerator=cpu_accelerator(autocast=torch.no_grad),
         eval_loader=SimpleNamespace(dataset=dataset),
         make_collate_fn=lambda: SpeechCTCCollator(tokenizer),
         _model=model,

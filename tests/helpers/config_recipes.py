@@ -14,53 +14,33 @@ IMAGE_VAE = ["training/image/mixtures/vae.yaml", "training/image/vae/larry-image
 VOCODER = ["training/voice/mixtures/vocoder.yaml", "training/voice/vocoder/larry-vocoder.yaml"]
 MULTIMODAL = "training/multimodal/larry-multimodal.yaml"
 MULTIMODAL_TASKS = ("text-only", "text-voice", "voice-text")
+ALL_TASKS_MULTIMODAL = [*(f"training/multimodal/mixtures/{task}.yaml" for task in MULTIMODAL_TASKS), MULTIMODAL]
+COMMON_OVERLAYS = "training/common/overlays"
+
+
+def _with_overlays(name: str, base: list[str], *overlay_dirs: str) -> dict[str, list[str]]:
+    return {
+        name: base,
+        **{
+            f"{name}+{overlay.stem}": [*base, str(overlay.relative_to(CONFIG_ROOT))]
+            for overlay_dir in overlay_dirs
+            for overlay in sorted((CONFIG_ROOT / overlay_dir).glob("*.yaml"))
+        },
+    }
+
+
 TRAINING_RECIPES: dict[str, list[str]] = {
-    "larry-speech-encoder": ENCODER,
-    **{
-        f"larry-speech-encoder+{overlay.stem}": [*ENCODER, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/voice/ctc/overlays").glob("*.yaml"))
-    },
-    **{
-        f"larry-speech-encoder+{overlay.stem}": [*ENCODER, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/common/overlays").glob("*.yaml"))
-    },
-    "larry-speech-decoder": DECODER,
-    **{
-        f"larry-speech-decoder+{overlay.stem}": [*DECODER, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/voice/tts/decoder/overlays").glob("*.yaml"))
-    },
-    **{
-        f"larry-speech-decoder+{overlay.stem}": [*DECODER, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/common/overlays").glob("*.yaml"))
-    },
-    "larry-vocoder": VOCODER,
-    **{
-        f"larry-vocoder+{overlay.stem}": [*VOCODER, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/voice/vocoder/overlays").glob("*.yaml"))
-    },
-    **{
-        f"larry-vocoder+{overlay.stem}": [*VOCODER, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/common/overlays").glob("*.yaml"))
-    },
-    "larry-image-vae": IMAGE_VAE,
-    **{
-        f"larry-image-vae+{overlay.stem}": [*IMAGE_VAE, str(overlay.relative_to(CONFIG_ROOT))]
-        for overlay in sorted((CONFIG_ROOT / "training/image/vae/overlays").glob("*.yaml"))
-    },
-    "larry-multimodal": [
-        *(f"training/multimodal/mixtures/{task}.yaml" for task in MULTIMODAL_TASKS),
-        MULTIMODAL,
-    ],
+    **_with_overlays("larry-speech-encoder", ENCODER, "training/voice/ctc/overlays", COMMON_OVERLAYS),
+    **_with_overlays("larry-speech-decoder", DECODER, "training/voice/tts/decoder/overlays", COMMON_OVERLAYS),
+    **_with_overlays("larry-vocoder", VOCODER, "training/voice/vocoder/overlays", COMMON_OVERLAYS),
+    **_with_overlays("larry-image-vae", IMAGE_VAE, "training/image/vae/overlays"),
+    "larry-multimodal": ALL_TASKS_MULTIMODAL,
     **{
         f"larry-multimodal+{task}": [f"training/multimodal/mixtures/{task}.yaml", MULTIMODAL,
                                      f"training/multimodal/overlays/{task}.yaml"]
         for task in MULTIMODAL_TASKS
     },
-    "larry-multimodal+voice-viz": [
-        *(f"training/multimodal/mixtures/{task}.yaml" for task in MULTIMODAL_TASKS),
-        MULTIMODAL,
-        "training/multimodal/overlays/voice-viz.yaml",
-    ],
+    "larry-multimodal+voice-viz": [*ALL_TASKS_MULTIMODAL, "training/multimodal/overlays/voice-viz.yaml"],
 }
 
 

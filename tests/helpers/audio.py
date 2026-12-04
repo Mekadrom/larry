@@ -2,6 +2,7 @@ import io
 import math
 import struct
 import wave
+from typing import Any
 
 
 def wav(
@@ -19,3 +20,7 @@ def wav(
         w.setframerate(sample_rate)
         w.writeframes(frames)
     return buffer.getvalue()
+
+
+def wav_audio(seconds: float, sample_rate: int = 16_000, path: str | None = None, **tone: Any) -> dict[str, Any]:
+    return {"bytes": wav(seconds, sample_rate, **tone), "path": path}

@@ -1,6 +1,6 @@
 import pytest
 
-from tests.helpers.duckdb_checks import env_connection, zero_rows_test
+from tests.helpers.duckdb_checks import assert_only_known, env_connection, zero_rows_test
 
 
 @pytest.fixture(scope="session")
@@ -74,10 +74,8 @@ KNOWN_RARE = {
 
 
 def test_rare_labels(con):
-    rows = con.execute("""
+    assert_only_known(con, """
                        SELECT split_part(line, ':', 1) AS label
                        FROM lines
                        GROUP BY label
-                       HAVING count(*) <= 2""").fetchall()
-    new = {r[0] for r in rows} - KNOWN_RARE
-    assert not new, sorted(new)
+                       HAVING count(*) <= 2""", KNOWN_RARE)

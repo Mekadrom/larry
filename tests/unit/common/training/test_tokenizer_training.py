@@ -127,7 +127,7 @@ def test_weighted_frequencies_follow_target_shares() -> None:
     a = _text("a", weight=1.0, size=100.0, counts={"SHARED": 1, "ONLY A": 2})
     b = _text("b", weight=1.0, size=300.0, counts={"SHARED": 1, "ONLY B": 3})
 
-    frequencies = TokenizerTrainer([], Path("sp"), 40)._weighted_frequencies([a, b])
+    frequencies = _frequencies(a, b)
 
     assert frequencies == {"ONLY A": 6, "ONLY B": 3, "SHARED": 4}
 
@@ -136,7 +136,7 @@ def test_text_weights_are_shares_regardless_of_source_size() -> None:
     small = _text("small", weight=1.0, size=10.0, counts={"S": 1}, unit="characters")
     large = _text("large", weight=1.0, size=1000.0, counts={"L": 100}, unit="characters")
 
-    frequencies = TokenizerTrainer([], Path("sp"), 40)._weighted_frequencies([small, large])
+    frequencies = _frequencies(small, large)
 
     assert frequencies["S"] == frequencies["L"]
 
@@ -146,7 +146,7 @@ def test_sources_with_zero_weight_or_size_are_skipped() -> None:
     unweighted = _text("unweighted", weight=0.0, size=100.0, counts={"DROP": 1})
     empty = _text("empty", weight=1.0, size=0.0, counts={})
 
-    assert TokenizerTrainer([], Path("sp"), 40)._weighted_frequencies([keep, unweighted, empty]) == {"KEEP": 1}
+    assert _frequencies(keep, unweighted, empty) == {"KEEP": 1}
 
 
 def test_mixtures_weighted_in_different_units_are_rejected() -> None:
@@ -154,12 +154,12 @@ def test_mixtures_weighted_in_different_units_are_rejected() -> None:
     characters = _text("text", weight=1.0, size=10.0, counts={"B": 1}, unit="characters")
 
     with pytest.raises(ValueError, match="one unit"):
-        TokenizerTrainer([], Path("sp"), 40)._weighted_frequencies([seconds, characters])
+        _frequencies(seconds, characters)
 
 
 def test_a_mixture_with_no_positive_weight_is_rejected() -> None:
     with pytest.raises(ValueError, match="positive weight"):
-        TokenizerTrainer([], Path("sp"), 40)._weighted_frequencies([_text("a", 0.0, 10.0, {"A": 1})])
+        _frequencies(_text("a", 0.0, 10.0, {"A": 1}))
 
 
 @pytest.mark.parametrize("kind", ["asr", "text"])
@@ -179,6 +179,15 @@ def test_training_writes_a_model_with_the_requested_vocabulary(tmp_path: Path, k
     assert (tmp_path / "out" / "sp.tsv").exists()
     for line in ALPHABET_LINES:
         assert sp.decode(sp.encode(line)) == line
+
+
+def _frequencies(*texts: SourceText) -> dict[str, int]:
+    return TokenizerTrainer([], Path("sp"), 40)._weighted_frequencies(list(texts))
+
+
+def _main(monkeypatch: pytest.MonkeyPatch, config: Path, *extra_args: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["tokenizer-training", "-f", str(config), "--allow_dirty", *extra_args])
+    tokenizer_training.main()
 
 
 def _write_config(tmp_path: Path, model: dict[str, Any], trainer: dict[str, Any]) -> Path:
@@ -204,9 +213,8 @@ def test_main_reads_sources_and_vocabulary_from_a_training_config(
     config = _write_config(
         tmp_path, {"type": "SpeechEncoderModelConfig", "vocab_size": 40}, _encoder_trainer(tmp_path, source)
     )
-    monkeypatch.setattr(sys, "argv", ["tokenizer-training", "-f", str(config), "--allow_dirty"])
 
-    tokenizer_training.main()
+    _main(monkeypatch, config)
 
     sp = sentencepiece.SentencePieceProcessor(model_file=str(tmp_path / "tok" / "sp.model"))
     assert sp.get_piece_size() == 40
@@ -215,10 +223,9 @@ def test_main_reads_sources_and_vocabulary_from_a_training_config(
 def test_main_rejects_a_model_without_a_text_vocabulary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = _asr_source(tmp_path, "a", [("HELLO", 1.0)])
     config = _write_config(tmp_path, {"type": "LarryVocoderConfig"}, _encoder_trainer(tmp_path, source))
-    monkeypatch.setattr(sys, "argv", ["tokenizer-training", "-f", str(config), "--allow_dirty"])
 
     with pytest.raises(TypeError, match="text vocabulary"):
-        tokenizer_training.main()
+        _main(monkeypatch, config)
 
 
 @pytest.mark.parametrize(("extra_args", "error", "match"), [
@@ -235,10 +242,9 @@ def test_main_needs_a_tokenizer_path_and_text_sources(
         "mixture_config": {"train_sources": {"a": {"index_path": source.index_path}}, "eval_sources": {}},
     }
     config = _write_config(tmp_path, {"type": "SpeechEncoderModelConfig", "vocab_size": 40}, trainer)
-    monkeypatch.setattr(sys, "argv", ["tokenizer-training", "-f", str(config), "--allow_dirty", *extra_args])
 
     with pytest.raises(error, match=match):
-        tokenizer_training.main()
+        _main(monkeypatch, config, *extra_args)
 
 
 def _multimodal_definition(root: Path, tasks: list[str]) -> Path:
@@ -287,9 +293,8 @@ def test_a_multimodal_mixture_trains_its_tokenizer_and_writes_its_processor(
     from larry.multimodal.processor.processor import LarryMultimodalProcessor
 
     definition = _multimodal_definition(tmp_path, ["text_only", "voice_text"])
-    monkeypatch.setattr(sys, "argv", ["tokenizer-training", "-f", str(definition), "--allow_dirty"])
 
-    tokenizer_training.main()
+    _main(monkeypatch, definition)
 
     processor = LarryMultimodalProcessor.from_pretrained(tmp_path / "processor")
     assert (tmp_path / "processor" / "sentencepiece" / "text.model").is_file()
@@ -305,8 +310,7 @@ def test_training_refuses_a_processor_built_with_other_settings(tmp_path: Path, 
     from larry.multimodal.training.trainers import LarryMultimodalTrainer
 
     definition_path = _multimodal_definition(tmp_path, ["text_only"])
-    monkeypatch.setattr(sys, "argv", ["tokenizer-training", "-f", str(definition_path), "--allow_dirty"])
-    tokenizer_training.main()
+    _main(monkeypatch, definition_path)
     definition = ConfigValues([definition_path]).load(TrainingDefinition)
     processor = LarryMultimodalPretrainProcessor.from_pretrained(tmp_path / "processor")
     definition.trainer.voice_units_per_position = 3

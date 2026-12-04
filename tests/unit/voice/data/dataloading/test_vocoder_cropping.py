@@ -10,6 +10,7 @@ from larry.voice.data.dataloading.voice_dataloading import (
 )
 from larry.voice.training.voice_trainers import VocoderTrainer
 from tests.helpers.common import first, uninitialized
+from tests.helpers.voice import source_ids_and_durations
 
 SOURCE_SIZES = [40, 25, 12]
 SOURCE_SECONDS = [(0.5, 3.0), (6.0, 20.0), (2.0, 9.0)]
@@ -17,12 +18,7 @@ WEIGHTS = [0.5, 0.3, 0.2]
 
 
 def _inputs() -> tuple[torch.Tensor, torch.Tensor]:
-    generator = torch.Generator().manual_seed(0)
-    source_ids, durations = [], []
-    for s, (n, (low, high)) in enumerate(zip(SOURCE_SIZES, SOURCE_SECONDS, strict=True)):
-        source_ids.append(torch.full((n,), s, dtype=torch.long))
-        durations.append(low + (high - low) * torch.rand(n, generator=generator, dtype=torch.float64))
-    return torch.cat(source_ids), torch.cat(durations)
+    return source_ids_and_durations(SOURCE_SIZES, SOURCE_SECONDS)
 
 
 def _sampler(clips_per_batch: int = 8, pool_size: int = 64, seed: int = 3) -> ClipCropWeightedBatchSampler:

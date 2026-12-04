@@ -9,19 +9,21 @@ import torch
 from larry.multimodal.config.model.config_builder import LarryMultimodalModelConfigBuilder
 from larry.multimodal.config.model.model_configs import VoiceCodaConfig
 from larry.multimodal.data.dataloading.dataloading import PretrainingMultimodalCollator
-from larry.multimodal.model.multimodal_model import LarryMultimodalModel, VoiceProsody
+from larry.multimodal.model.multimodal_model import VoiceProsody
 from larry.multimodal.processor import processor as P
-from larry.multimodal.training.trainers import MODEL_KEYS, PROSODY_KEYS, LarryMultimodalTrainer
+from larry.multimodal.training.trainers import PROSODY_KEYS, LarryMultimodalTrainer
 from larry.voice.model.prosody import F0Statistics
-from tests.unit.multimodal.test_multimodal_generation import (
+from tests.helpers.multimodal_builders import (
     ScriptedGenerator,
-    _grouped_collator,
-    _model,
-    _prompt,
-    _teacher_forced,
-    _voice,
+    criterion,
+    forward,
+    grouped_collator,
+    prompt_ids,
+    special,
+    teacher_forced,
+    tiny_model,
+    voice_configs,
 )
-from tests.unit.multimodal.test_multimodal_training import _criterion
 
 FRAMES = 4
 BANDS = 8
@@ -41,16 +43,8 @@ def _f0_item(units: list[int], source: int = 0, frames: int | None = None) -> di
     }
 
 
-def _forward(model: LarryMultimodalModel, batch: dict[str, Any]) -> Any:
-    return model(
-        **{key: batch[key] for key in MODEL_KEYS},
-        **{key: batch[key] for key in PROSODY_KEYS if key in batch},
-        is_synthesis=batch["is_synthesis_mask"],
-    )
-
-
 def _collator(collator: PretrainingMultimodalCollator, tmp_path: Path, k: int) -> PretrainingMultimodalCollator:
-    return collator if k == 1 else _grouped_collator(collator, tmp_path, k)
+    return collator if k == 1 else grouped_collator(collator, tmp_path, k)
 
 
 def test_the_collator_pads_f0_and_aperiodicity_only_when_rows_have_them(
@@ -69,13 +63,13 @@ def test_the_collator_pads_f0_and_aperiodicity_only_when_rows_have_them(
 def test_each_unit_targets_its_own_frames(
         collator: PretrainingMultimodalCollator, tmp_path: Path, k: int, frames: int | None,
 ) -> None:
-    model = _model(collator, **_voice(k))
+    model = tiny_model(collator, **voice_configs(k))
     units = [1, 2, 3]
     item = _f0_item(units, frames=frames)
     batch = _collator(collator, tmp_path, k)([item])
 
     with torch.no_grad():
-        out = _forward(model, batch)
+        out = forward(model, batch)
 
     n_frames = len(item["f0"])
     stats = F0Statistics.from_f0(torch.from_numpy(item["f0"])[None], torch.ones(1, n_frames, dtype=torch.bool))
@@ -99,13 +93,12 @@ def test_each_unit_targets_its_own_frames(
 def test_prosody_trains_only_on_synthesized_voice_and_reaches_the_head(
         collator: PretrainingMultimodalCollator,
 ) -> None:
-    model = _model(collator, **_voice(1)).train()
+    model = tiny_model(collator, **voice_configs(1)).train()
     asr = {**_f0_item([4, 5], source=1), "is_modal_synthesis": False}
     batch = collator([_f0_item([1, 2, 3]), asr, {"text": "hello there", "source": 2}])
-    criterion = _criterion()
 
-    out = _forward(model, batch)
-    terms = criterion.loss_terms(out, loss_mask=batch["loss_mask"])
+    out = forward(model, batch)
+    terms = criterion().loss_terms(out, loss_mask=batch["loss_mask"])
     sum(term.weight * term.value for term in terms.values()).backward()
 
     assert terms["voiced"].counts.tolist() == [3.0 * FRAMES, 0.0, 0.0]
@@ -119,18 +112,18 @@ def test_rows_without_f0_and_models_without_the_head_have_no_prosody_terms(
         collator: PretrainingMultimodalCollator,
 ) -> None:
     item = {"text": "say this", "voice": np.array([1, 2, 3]), "source": 0}
-    with_head = _model(collator, **_voice(1))
-    voice = _voice(1)
+    with_head = tiny_model(collator, **voice_configs(1))
+    voice = voice_configs(1)
     voice["voice_coda_config"] = dataclasses.replace(voice["voice_coda_config"], prosody_head=False)
-    without_head = _model(collator, **voice)
+    without_head = tiny_model(collator, **voice)
 
     with torch.no_grad():
-        no_f0 = _forward(with_head, collator([item]))
-        no_head = _forward(without_head, collator([_f0_item([1, 2, 3])]))
+        no_f0 = forward(with_head, collator([item]))
+        no_head = forward(without_head, collator([_f0_item([1, 2, 3])]))
 
     for out in (no_f0, no_head):
         assert out.voice_prosody is None
-        terms = _criterion().loss_terms(out, loss_mask=collator([item])["loss_mask"])
+        terms = criterion().loss_terms(out, loss_mask=collator([item])["loss_mask"])
         assert all(terms[name].counts.sum() == 0 for name in ("voiced", "contour", "aperiodicity"))
 
 
@@ -142,15 +135,14 @@ def test_rows_without_f0_and_models_without_the_head_have_no_prosody_terms(
 def test_generated_prosody_matches_teacher_forcing(
         collator: PretrainingMultimodalCollator, k: int, voice: list[int], units: list[int],
 ) -> None:
-    model = _model(collator, **_voice(k))
-    eos = collator.processor.text_tokenizer.vocab_size() + P.EOS
-    generation = ScriptedGenerator(model, [3, eos], voice).run(_prompt(collator, "say this", P.BOV))
+    model = tiny_model(collator, **voice_configs(k))
+    eos = special(collator, P.EOS)
+    generation = ScriptedGenerator(model, [3, eos], voice).run(prompt_ids(collator, "say this", P.BOV))
     frames = len(units) * FRAMES
-    out = _teacher_forced(
+    out = teacher_forced(
         model,
         generation,
-        voice_unit_ids=generation.voice_unit_ids[0][None],
-        voice_unit_id_lengths=torch.tensor([len(units)]),
+        len(units),
         voice_f0=torch.zeros(1, frames),
         voice_f0_lengths=torch.tensor([frames]),
         voice_aperiodicity=torch.zeros(1, frames, BANDS),

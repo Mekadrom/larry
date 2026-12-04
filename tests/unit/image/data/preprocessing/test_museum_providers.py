@@ -2,7 +2,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import pyarrow.parquet as pq
 import pytest
 
 from larry.common.data.licenses import License
@@ -14,6 +13,8 @@ from larry.image.data.preprocessing.image_dataset_providers import (
     RijksmuseumCachedDatasetProvider,
     SMKCachedDatasetProvider,
 )
+from tests.helpers.common import metadata_rows
+from tests.helpers.image_providers import api_provider
 
 PD = "http://creativecommons.org/publicdomain/mark/1.0/"
 OAI = 'xmlns="http://www.openarchives.org/OAI/2.0/"'
@@ -82,68 +83,21 @@ def _identifiers(size: int | None = None, headers: int = 0) -> bytes:
     return f"<OAI-PMH {OAI}><ListIdentifiers>{body}{token}</ListIdentifiers></OAI-PMH>".encode()
 
 
-class Response:
-    def __init__(self, body: bytes | dict[str, Any]) -> None:
-        self.body = body
-        self.status_code = 200
-
-    @property
-    def content(self) -> bytes:
-        assert isinstance(self.body, bytes)
-        return self.body
-
-    def json(self) -> Any:
-        return self.body
-
-    def raise_for_status(self) -> None:
-        ...
-
-
-class Session:
-    def __init__(self, pages: list[bytes | dict[str, Any]]) -> None:
-        self.pages = pages
-        self.calls: list[dict[str, Any]] = []
-        self.headers: dict[str, str] = {}
-
-    def get(self, url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Response:
-        self.calls.append(dict(params or {}))
-        return Response(self.pages.pop(0))
-
-
-def _provider[P](
-        provider_type: type[P], config_type: Any, tmp_path: Path, pages: list[Any], **overrides: Any,
-) -> tuple[P, Session]:
-    (tmp_path / "dl").mkdir(parents=True, exist_ok=True)
-    config = config_type(**{
-        "download_extract_cache_dir": str(tmp_path / "dl"), "cache_dir": str(tmp_path / "hf"),
-        "min_request_interval": 0.0, "retry_backoff": 0.0, **overrides,
-    })
-    provider = provider_type(config)
-    session = Session(pages)
-    provider.__dict__["session"] = session  # type: ignore[attr-defined]
-    return provider, session
-
-
-def _rows(provider: Any) -> list[dict[str, Any]]:
-    provider.load_secondary_data()
-    return pq.read_table(provider.metadata_path).to_pylist()
-
-
 def test_rijksmuseum_harvests_monthly_windows_and_follows_resumption_tokens(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider, session = _provider(RijksmuseumCachedDatasetProvider, RijksmuseumCachedDatasetConfig, tmp_path, [
+    provider, session = api_provider(RijksmuseumCachedDatasetProvider, RijksmuseumCachedDatasetConfig, tmp_path, [
         _page(_record("1"), _record("2", rights="http://rightsstatements.org/vocab/InC/1.0/"), token="t1"),
         _page(_record("3", english=True), _record("4", deleted=True)),
     ])
     monkeypatch.setattr(provider, "units", lambda: iter([OCTOBER]))
 
-    rows = _rows(provider)
+    rows = metadata_rows(provider)
 
-    assert session.calls[0] == {
+    assert session.params[0] == {
         "verb": "ListRecords", "metadataPrefix": "edm", "from": "2026-10-01T00:00:00Z", "until": "2026-10-31T23:59:59Z",
     }
-    assert session.calls[1] == {"verb": "ListRecords", "resumptionToken": "t1"}
+    assert session.params[1] == {"verb": "ListRecords", "resumptionToken": "t1"}
     assert [r["object_number"] for r in rows] == ["RP-P-1", "RP-P-3"]
     first, english = rows
     assert first["license"] == License.PUBLIC_DOMAIN
@@ -164,7 +118,7 @@ def test_rijksmuseum_months_are_halved_until_each_window_is_small_enough(
         "larry.image.data.preprocessing.image_dataset_providers.datetime",
         type("Clock", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 11, 5, tzinfo=UTC))}),
     )
-    provider, session = _provider(RijksmuseumCachedDatasetProvider, RijksmuseumCachedDatasetConfig, tmp_path, [
+    provider, session = api_provider(RijksmuseumCachedDatasetProvider, RijksmuseumCachedDatasetConfig, tmp_path, [
         IDENTIFY.encode(),
         _identifiers(size=250),
         _identifiers(size=90),
@@ -181,18 +135,18 @@ def test_rijksmuseum_months_are_halved_until_each_window_is_small_enough(
         "20261016T120000Z_20261031T235959Z",
         "20261116T000000Z_20261130T235959Z",
     ]
-    assert all(c["verb"] in ("Identify", "ListIdentifiers") for c in session.calls)
-    assert (session.calls[1]["from"], session.calls[1]["until"]) == ("2026-10-01T00:00:00Z", "2026-10-31T23:59:59Z")
-    assert len(session.calls) == 7
+    assert all(c["verb"] in ("Identify", "ListIdentifiers") for c in session.params)
+    assert (session.params[1]["from"], session.params[1]["until"]) == ("2026-10-01T00:00:00Z", "2026-10-31T23:59:59Z")
+    assert len(session.params) == 7
 
 
 def test_rijksmuseum_falls_back_to_the_full_image_without_an_iiif_service(tmp_path: Path) -> None:
-    provider, _ = _provider(RijksmuseumCachedDatasetProvider, RijksmuseumCachedDatasetConfig, tmp_path, [
+    provider, _ = api_provider(RijksmuseumCachedDatasetProvider, RijksmuseumCachedDatasetConfig, tmp_path, [
         _page(_record("1", service=False)),
     ])
     provider.__dict__["units"] = lambda: iter([OCTOBER])
 
-    rows = _rows(provider)
+    rows = metadata_rows(provider)
 
     assert rows[0]["image_url"] == "https://iiif.micr.io/1/full/max/0/default.jpg"
 
@@ -212,7 +166,7 @@ def _smk_item(number: str, **extra: Any) -> dict[str, Any]:
 
 
 def test_smk_pages_by_offset_and_prefers_english_titles(tmp_path: Path) -> None:
-    provider, session = _provider(SMKCachedDatasetProvider, SMKCachedDatasetConfig, tmp_path, [
+    provider, session = api_provider(SMKCachedDatasetProvider, SMKCachedDatasetConfig, tmp_path, [
         {"found": 4, "items": [_smk_item("A"), _smk_item("B", public_domain=False)]},
         {"found": 4, "items": [
             _smk_item("C", titles=[
@@ -223,10 +177,10 @@ def test_smk_pages_by_offset_and_prefers_english_titles(tmp_path: Path) -> None:
         ]},
     ], page_size=2)
 
-    rows = _rows(provider)
+    rows = metadata_rows(provider)
 
-    assert [c["offset"] for c in session.calls] == [0, 2]
-    assert session.calls[0]["filters"] == "[has_image:true],[public_domain:true]"
+    assert [c["offset"] for c in session.params] == [0, 2]
+    assert session.params[0]["filters"] == "[has_image:true],[public_domain:true]"
     assert [r["id"] for r in rows] == ["A", "C"]
     first, english = rows
     assert first["image_url"] == "https://iip-thumb.smk.dk/iiif/jp2/A.tif.jp2/full/!1024,/0/default.jpg"

@@ -4,23 +4,14 @@ from typing import Any
 import pytest
 import torch
 
+from larry.image.config.criterion.image_criterion_configs import ImageVAECriterionConfig
 from larry.image.config.data.image_data_configs import ImageMixtureConfig, ImageSourceConfig
 from larry.image.config.training.image_trainer_configs import ImageVAETrainerConfig, ImageVAEVizConfig
 from larry.image.model.vae import ImageVAE
 from larry.image.training.vae_trainer import ImageVAETrainer
 from tests.helpers.common import provenance, reset_accelerate_state, spawn_launcher, write_parquet_split
+from tests.helpers.image_fixtures import TINY_VAE, gradient_images
 from tests.helpers.metrics import RecordingMetrics
-from tests.unit.image.data.test_indexed_image_dataset import _png
-from tests.unit.image.model.test_vae import TINY
-
-
-class ImageRecordingMetrics(RecordingMetrics):
-    def __init__(self, log_dir: str) -> None:
-        super().__init__(log_dir)
-        self.images: list[str] = []
-
-    def add_image(self, tag: str, *args: Any, **kwargs: Any) -> None:
-        self.images.append(tag)
 
 
 def _sources(root: Path, written: bool = False) -> list[ImageSourceConfig]:
@@ -29,7 +20,7 @@ def _sources(root: Path, written: bool = False) -> list[ImageSourceConfig]:
         write_parquet_split(root, split, {
             "id": [f"{split}{i}" for i in range(len(sizes))],
             "row": list(range(len(sizes))),
-            "image": [{"bytes": _png(w, h), "path": f"{i}.png"} for i, (w, h) in enumerate(sizes)],
+            "image": gradient_images(sizes),
             "text": ["unused"] * len(sizes),
         })
     return [ImageSourceConfig(name="toy", index_path=str(root), split="train", source_split="train")]
@@ -58,16 +49,16 @@ def _trainer(tmp_path: Path, written: bool = False, reset: bool = True, **overri
         **overrides,
     })
     torch.manual_seed(0)
-    return ImageVAETrainer(provenance(), ImageVAE(TINY), config, ImageRecordingMetrics(str(tmp_path / "run")))
+    return ImageVAETrainer(provenance(), ImageVAE(TINY_VAE), config, RecordingMetrics(str(tmp_path / "run")))
+
+
+def _criterion(adversarial_weight: float) -> ImageVAECriterionConfig:
+    return ImageVAECriterionConfig(adversarial_weight=adversarial_weight, equivariance_weight=1.0)
 
 
 @pytest.mark.parametrize("adversarial_weight", [0.0, 0.1])
 def test_a_run_trains_the_vae_and_discriminator_and_logs_every_term(tmp_path: Path, adversarial_weight: float) -> None:
-    from larry.image.config.criterion.image_criterion_configs import ImageVAECriterionConfig
-
-    trainer = _trainer(tmp_path, criterion=ImageVAECriterionConfig(
-        adversarial_weight=adversarial_weight, equivariance_weight=1.0
-    ))
+    trainer = _trainer(tmp_path, criterion=_criterion(adversarial_weight))
     before = {name: p.detach().clone() for name, p in trainer.model.named_parameters()}
 
     trainer.run()
@@ -98,12 +89,10 @@ def test_the_trainer_keeps_only_image_columns_and_samples_eval_transforms_determ
 def _train_on_two_processes(log_dir: str) -> None:
     from accelerate import PartialState
 
-    from larry.image.config.criterion.image_criterion_configs import ImageVAECriterionConfig
-
     reset_accelerate_state()
     PartialState(cpu=True)
     trainer = _trainer(Path(log_dir), written=True, reset=False, max_steps=2, eval_steps=None, viz_steps=None, save_steps=2,
-                       criterion=ImageVAECriterionConfig(adversarial_weight=0.1, equivariance_weight=1.0))
+                       criterion=_criterion(0.1))
     trainer.run()
     assert trainer.train_state.global_step == 2
 

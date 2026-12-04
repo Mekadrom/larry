@@ -58,6 +58,10 @@ def _three_files(tmp_path: Path) -> dict[str, str]:
     }
 
 
+def _split_column_files(tmp_path: Path) -> dict[str, str]:
+    return {"train": _write_csv(tmp_path / "all.csv", [("a", "train"), ("b", "val"), ("c", "train")])}
+
+
 def test_every_input_file_becomes_its_own_split(tmp_path: Path) -> None:
     dataset = _provider(tmp_path, _three_files(tmp_path)).load_dataset()
 
@@ -70,7 +74,7 @@ def test_every_input_file_becomes_its_own_split(tmp_path: Path) -> None:
 
 
 def test_split_column_still_splits_a_single_input_file(tmp_path: Path) -> None:
-    files = {"train": _write_csv(tmp_path / "all.csv", [("a", "train"), ("b", "val"), ("c", "train")])}
+    files = _split_column_files(tmp_path)
 
     dataset = _provider(tmp_path, files, split_column="split", split_column_mappings={"val": "validation"}).load_dataset()
 
@@ -110,10 +114,6 @@ def test_split_without_a_completion_marker_is_not_loaded(tmp_path: Path) -> None
     (provider.parquet_dir / "test.parquets.complete").unlink()
 
     assert sorted(provider.data_files) == ["dev", "train"]
-
-
-def _split_column_files(tmp_path: Path) -> dict[str, str]:
-    return {"train": _write_csv(tmp_path / "all.csv", [("a", "train"), ("b", "val"), ("c", "train")])}
 
 
 def test_a_completed_split_column_input_is_not_read_again(tmp_path: Path) -> None:

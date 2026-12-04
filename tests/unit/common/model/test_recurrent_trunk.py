@@ -1,32 +1,16 @@
 import pytest
 import torch
 
-from larry.common.config.model.model_configs import LarryRecurrentTrunkConfig
 from larry.common.model import recurrent_criteria
 from larry.common.model.recurrent import LarryRecurrentTrunk
 from larry.common.model.recurrent_criteria import RecurrentExitCriteria, RecurrentExitCriteriaOutput
+from tests.helpers.common_models import tiny_recurrent_trunk
 
 D_MODEL = 32
 
 
 def _trunk(**overrides: object) -> LarryRecurrentTrunk:
-    torch.manual_seed(0)
-    return LarryRecurrentTrunk(LarryRecurrentTrunkConfig(**{
-        "d_model": D_MODEL,
-        "n_heads": 4,
-        "n_query_groups": 4,
-        "rotary_embedding_dim": 8,
-        "n_layers": 2,
-        "max_seq_len": 64,
-        "is_causal": True,
-        "attention_dropout_p": 0.0,
-        "proj_dropout_p": 0.0,
-        "mlp_dropout_p": 0.0,
-        "thought_state_init": "zero",
-        "mean_thinking_steps": 6,
-        "backprop_depth": 2,
-        **overrides,
-    }))
+    return tiny_recurrent_trunk(**{"d_model": D_MODEL, "backprop_depth": 2, **overrides})
 
 
 def _x(seq_len: int = 5) -> torch.Tensor:

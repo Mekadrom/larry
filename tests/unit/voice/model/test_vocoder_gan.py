@@ -1,6 +1,5 @@
 import dataclasses
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -11,11 +10,9 @@ from larry.voice.config.criterion.voice_criterion_configs import VocoderCriterio
 from larry.voice.config.evaluation.evaluation_configs import PretrainedVocoderConfig
 from larry.voice.config.model.voice_model_configs import (
     ComplexMultiResolutionDiscriminatorConfig,
-    LarryVocoderConfig,
     MultiPeriodDiscriminatorConfig,
     VocoderDiscriminatorConfig,
 )
-from larry.voice.config.training.voice_trainer_configs import MelAugmentConfig
 from larry.voice.criteria.flow_matching import VocoderCriterion
 from larry.voice.evaluation.vocoding import MelVocoder
 from larry.voice.model.discriminators import (
@@ -25,9 +22,10 @@ from larry.voice.model.discriminators import (
 )
 from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.model.voice_models import LarryVocoderOutput
-from larry.voice.training.voice_trainers import VocoderTrainer
-from tests.helpers.common import uninitialized
+from tests.helpers.common import spawn_launcher
 from tests.helpers.config_recipes import CONFIG_ROOT, load_training
+from tests.helpers.voice import TINY_VOCODER, tiny_vocoder, tone_batch, vocoder_forward, with_active_output
+from tests.helpers.voice_training import vocoder_trainer
 
 SMALL = VocoderDiscriminatorConfig(
     multi_period=MultiPeriodDiscriminatorConfig(periods=[2, 3], channels=[4, 8, 8]),
@@ -35,33 +33,32 @@ SMALL = VocoderDiscriminatorConfig(
     rows=2,
     segment_samples=4096,
 )
-TINY = LarryVocoderConfig(d_model=32, d_inner=64, n_layers=2, discriminator=SMALL)
+TINY = dataclasses.replace(TINY_VOCODER, discriminator=SMALL)
 GAN_TERMS = {"adversarial", "feature_matching", "discriminator", "d_real", "d_fake"}
 
 
 def _batch() -> tuple[torch.Tensor, torch.Tensor]:
-    torch.manual_seed(0)
-    t = torch.arange(16_000) / 16_000
-    waveforms = torch.stack([0.3 * torch.sin(2 * torch.pi * f * t) for f in (150, 210, 270, 330)])
-    waveforms[3, 9_000:] = 0
-    return waveforms, torch.tensor([16_000, 16_000, 16_000, 9_000])
+    return tone_batch([(0.3, frequency) for frequency in (150, 210, 270, 330)], last_length=9_000)
+
+
+def _model(**overrides: object) -> LarryVocoder:
+    return tiny_vocoder(**{"discriminator": SMALL, **overrides})
 
 
 def _forward(
         model: LarryVocoder, adversarial_gradients: bool = True,
-) -> tuple[LarryVocoderOutput, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[LarryVocoderOutput, dict[str, torch.Tensor]]:
     waveforms, lengths = _batch()
-    mels, mel_lengths = model.frontend(waveforms, lengths)
-    return model(
-        model.codec.encode(waveforms), mels, mel_lengths,
+    return vocoder_forward(
+        model, waveforms, lengths,
         waveforms=waveforms, waveform_lengths=lengths, adversarial_gradients=adversarial_gradients,
-    ), waveforms, lengths, mels, mel_lengths
+    )
 
 
 def test_vocoders_have_no_discriminator_unless_configured() -> None:
-    model = LarryVocoder(dataclasses.replace(TINY, discriminator=None))
+    model = _model(discriminator=None)
 
-    output, *_ = _forward(model)
+    output, _ = _forward(model)
 
     assert model.adversarial is None and output.adversarial is None
 
@@ -96,7 +93,7 @@ def test_the_complex_discriminator_sees_phase_that_magnitudes_hide() -> None:
 
 
 def test_segments_come_from_the_latest_t_rows_and_stay_within_each_clip() -> None:
-    model = LarryVocoder(TINY)
+    model = _model()
     waveforms, lengths = _batch()
     t = torch.tensor([0.2, 0.9, 0.5, 0.95])
 
@@ -109,30 +106,23 @@ def test_segments_come_from_the_latest_t_rows_and_stay_within_each_clip() -> Non
 
 
 def test_the_criterion_adds_adversarial_terms_only_when_a_discriminator_runs() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY)
-    output, waveforms, lengths, mels, mel_lengths = _forward(model)
+    model = _model()
+    output, batch = _forward(model)
     criterion = VocoderCriterion(VocoderCriterionConfig(), TINY)
 
-    terms = criterion.loss_terms(
-        output, waveforms=waveforms, waveform_lengths=lengths, mels=mels, mel_lengths=mel_lengths, step=0,
-    )
+    terms = criterion.loss_terms(output, **batch, step=0)
 
     assert set(terms) >= GAN_TERMS
     assert all(torch.isfinite(terms[name].value) for name in GAN_TERMS)
 
 
 def test_weighted_adversarial_terms_train_the_velocity_network_and_never_the_discriminator() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY)
-    torch.nn.init.normal_(model.backbone.out.weight, std=0.02)
-    output, waveforms, lengths, mels, mel_lengths = _forward(model)
+    model = with_active_output(_model(), std=0.02)
+    output, batch = _forward(model)
     criterion = VocoderCriterion(
         VocoderCriterionConfig(adversarial_weight=1.0, feature_matching_weight=1.0, gan_loss="least_squares"), TINY,
     )
-    terms = criterion.loss_terms(
-        output, waveforms=waveforms, waveform_lengths=lengths, mels=mels, mel_lengths=mel_lengths, step=0,
-    )
+    terms = criterion.loss_terms(output, **batch, step=0)
 
     (terms["adversarial"].value + terms["feature_matching"].value).backward()
 
@@ -141,12 +131,9 @@ def test_weighted_adversarial_terms_train_the_velocity_network_and_never_the_dis
 
 
 def test_the_discriminator_term_trains_only_the_discriminator() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY)
-    output, waveforms, lengths, mels, mel_lengths = _forward(model, adversarial_gradients=False)
-    terms = VocoderCriterion(VocoderCriterionConfig(), TINY).loss_terms(
-        output, waveforms=waveforms, waveform_lengths=lengths, mels=mels, mel_lengths=mel_lengths, step=0,
-    )
+    model = _model()
+    output, batch = _forward(model, adversarial_gradients=False)
+    terms = VocoderCriterion(VocoderCriterionConfig(), TINY).loss_terms(output, **batch, step=0)
 
     terms["discriminator"].value.backward()
 
@@ -155,8 +142,7 @@ def test_the_discriminator_term_trains_only_the_discriminator() -> None:
 
 
 def test_the_inference_model_drops_the_discriminator_and_generates_the_same_audio() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY).eval()
+    model = _model().eval()
     waveforms, lengths = _batch()
     mels, mel_lengths = model.frontend(waveforms, lengths)
 
@@ -170,7 +156,7 @@ def test_the_inference_model_drops_the_discriminator_and_generates_the_same_audi
 
 
 def test_pretrained_vocoders_load_for_rendering_without_their_discriminator(tmp_path: Path) -> None:
-    LarryVocoder(TINY).save_pretrained(tmp_path / "vocoder")
+    _model().save_pretrained(tmp_path / "vocoder")
 
     config = PretrainedVocoderConfig(model_path=str(tmp_path / "vocoder"), steps=2)
 
@@ -183,17 +169,9 @@ def test_pretrained_vocoders_load_for_rendering_without_their_discriminator(tmp_
 def test_the_trainer_passes_the_step_and_only_asks_for_generator_gradients_once_weighted(
         step: int, gradients: bool,
 ) -> None:
-    model = LarryVocoder(TINY)
+    model = _model()
     criterion = VocoderCriterion(VocoderCriterionConfig(adversarial_weight=0.1, adversarial_start_step=20), TINY)
-    trainer = uninitialized(
-        VocoderTrainer,
-        _model=model,
-        unwrapped_model=model,
-        _config=SimpleNamespace(mel_augment=MelAugmentConfig()),
-        criterion=criterion,
-        accelerator=SimpleNamespace(device=torch.device("cpu"), unwrap_model=lambda m: m),
-        train_state=SimpleNamespace(global_step=step),
-    )
+    trainer = vocoder_trainer(model, criterion, step=step)
     waveforms, lengths = _batch()
 
     output = trainer._forward_pass({"waveforms": waveforms, "waveform_lengths": lengths})
@@ -225,7 +203,7 @@ def test_discriminators_need_at_least_one_kind() -> None:
 
 
 def test_vocoder_heads_are_wrapped_for_the_trainer_to_find() -> None:
-    model = LarryVocoder(TINY)
+    model = _model()
 
     assert AdversarialHead.prefixes(model) == ["adversarial"]
 
@@ -236,8 +214,7 @@ def _gan_steps_on_each_process() -> None:
     from larry.common.criteria.criterion import weighted_total
 
     accelerator = Accelerator(cpu=True)
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY)
+    model = _model()
     criterion = VocoderCriterion(
         VocoderCriterionConfig(adversarial_weight=0.1, feature_matching_weight=0.2, gan_loss="least_squares"), TINY,
     )
@@ -247,12 +224,9 @@ def _gan_steps_on_each_process() -> None:
     waveforms = waveforms + 0.01 * accelerator.process_index
     for _ in range(2):
         mels, mel_lengths = model.frontend(waveforms, lengths)
-        output = wrapped(
-            model.codec.encode(waveforms), mels, mel_lengths, waveforms=waveforms, waveform_lengths=lengths,
-        )
-        loss = weighted_total(criterion.loss_terms(
-            output, waveforms=waveforms, waveform_lengths=lengths, mels=mels, mel_lengths=mel_lengths, step=0,
-        ))
+        batch = {"waveforms": waveforms, "waveform_lengths": lengths}
+        output = wrapped(model.codec.encode(waveforms), mels, mel_lengths, **batch)
+        loss = weighted_total(criterion.loss_terms(output, **batch, mels=mels, mel_lengths=mel_lengths, step=0))
         accelerator.backward(loss)
         gradient = next(model.adversarial.parameters()).grad.detach().clone()
         gathered = accelerator.gather(gradient.unsqueeze(0))
@@ -262,6 +236,5 @@ def _gan_steps_on_each_process() -> None:
 
 
 def test_gan_training_steps_run_and_sync_the_discriminator_under_ddp() -> None:
-    from tests.helpers.common import spawn_launcher
 
     spawn_launcher(_gan_steps_on_each_process, num_processes=2)

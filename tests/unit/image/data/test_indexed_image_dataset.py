@@ -10,22 +10,15 @@ from larry.common.data.dataloading.indexed_dataset import load_index
 from larry.image.config.data.image_data_configs import ImageSourceConfig
 from larry.image.data.dataloading.indexed_image_dataset import ImageCollator, IndexedImageDataset
 from tests.helpers.common import write_parquet_split
+from tests.helpers.image_fixtures import gradient_images, gradient_png
 
 SIZES = [(64, 48), (40, 90), (32, 32)]
-
-
-def _png(width: int, height: int) -> bytes:
-    gradient = torch.arange(width).repeat(height, 1) * 255 // max(width - 1, 1)
-    pixels = torch.stack([gradient, gradient.flip(1), torch.full_like(gradient, 128)], dim=-1).to(torch.uint8)
-    buffer = io.BytesIO()
-    Image.fromarray(pixels.numpy()).save(buffer, format="PNG")
-    return buffer.getvalue()
 
 
 def _dataset(tmp_path: Path, **kwargs: Any) -> IndexedImageDataset:
     root = write_parquet_split(tmp_path, "train", {
         "id": [str(i) for i in range(len(SIZES))],
-        "image": [{"bytes": _png(w, h), "path": f"{i}.png"} for i, (w, h) in enumerate(SIZES)],
+        "image": gradient_images(SIZES),
     })
     config = ImageSourceConfig(name="toy", index_path=str(root))
     return IndexedImageDataset([config], [load_index(config)], [None], **{"crop_size": 32, **kwargs})
@@ -70,7 +63,7 @@ def test_flipping_can_be_turned_off(tmp_path: Path) -> None:
 
 
 def test_decoded_pil_images_are_accepted(tmp_path: Path) -> None:
-    image = Image.open(io.BytesIO(_png(48, 64)))
+    image = Image.open(io.BytesIO(gradient_png(48, 64)))
 
     assert IndexedImageDataset.decode(image).shape == (3, 64, 48)
 

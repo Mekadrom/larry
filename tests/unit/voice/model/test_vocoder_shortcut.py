@@ -1,4 +1,3 @@
-import dataclasses
 from types import SimpleNamespace
 
 import torch
@@ -6,18 +5,17 @@ import torch
 from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.training.voice_trainers import VocoderTrainer
 from tests.helpers.config_recipes import load_training
-from tests.unit.voice.model.test_vocoder import TINY
+from tests.helpers.voice import TINY_VOCODER, tiny_vocoder, with_active_output
 
 
 def _vocoder(xt_shortcut: bool) -> LarryVocoder:
-    torch.manual_seed(0)
-    return LarryVocoder(dataclasses.replace(TINY, xt_shortcut=xt_shortcut))
+    return tiny_vocoder(xt_shortcut=xt_shortcut)
 
 
 def _inputs(model: LarryVocoder) -> tuple[torch.Tensor, ...]:
     torch.manual_seed(1)
     frames = 12
-    xt, mels = torch.randn(2, 2 * model.n_bins, frames), torch.randn(2, TINY.n_mels, frames)
+    xt, mels = torch.randn(2, 2 * model.n_bins, frames), torch.randn(2, TINY_VOCODER.n_mels, frames)
     return xt, torch.rand(2), mels, torch.ones(2, frames)
 
 
@@ -38,7 +36,7 @@ def test_a_new_shortcut_starts_as_the_baseline() -> None:
 def test_the_shortcut_scales_each_channel_of_xt_by_a_time_dependent_weight() -> None:
     model = _vocoder(True)
     shortcut = model.backbone.shortcut
-    assert shortcut is not None and shortcut.weight.shape == (2 * model.n_bins, TINY.d_model)
+    assert shortcut is not None and shortcut.weight.shape == (2 * model.n_bins, TINY_VOCODER.d_model)
     with torch.no_grad():
         shortcut.bias.fill_(-1.0)
     xt, t, mels, mask = _inputs(model)
@@ -52,8 +50,7 @@ def test_the_shortcut_scales_each_channel_of_xt_by_a_time_dependent_weight() -> 
 def test_the_shortcut_trains_and_stays_off_muon() -> None:
     model = _vocoder(True).train()
     xt, t, mels, mask = _inputs(model)
-    with torch.no_grad():
-        model.backbone.out.weight.normal_(std=0.02)
+    with_active_output(model, std=0.02)
 
     model.backbone(xt, t, mels, mask).square().mean().backward()
 

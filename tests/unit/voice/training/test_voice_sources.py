@@ -1,7 +1,4 @@
-import io
-import wave
 
-import numpy as np
 import pytest
 import torch
 from datasets import Audio, Dataset
@@ -9,23 +6,14 @@ from datasets import Audio, Dataset
 from larry.voice.config.data.voice_data_configs import SpeechSourceConfig
 from larry.voice.data.dataloading.indexed_speech_dataset import IndexedSpeechDataset
 from larry.voice.training.voice_trainers import SpeechDecoderTrainer, SpeechEncoderTrainer, VocoderTrainer, VoiceTrainer
+from tests.helpers.audio import wav_audio
 
 SAMPLE_RATE = 16_000
 
 
-def _wav(seconds: float = 0.25) -> bytes:
-    samples = (np.sin(np.linspace(0, 200 * np.pi, int(SAMPLE_RATE * seconds))) * 12_000).astype(np.int16)
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(SAMPLE_RATE)
-        handle.writeframes(samples.tobytes())
-    return buffer.getvalue()
-
-
 def _decoding_source() -> Dataset:
-    source = Dataset.from_dict({"id": ["a"], "duration_s": [0.25], "audio": [{"bytes": _wav(), "path": None}]})
+    audio = wav_audio(0.25, SAMPLE_RATE, amplitude=12_000, frequency=400)
+    source = Dataset.from_dict({"id": ["a"], "duration_s": [0.25], "audio": [audio]})
     return source.cast_column("audio", Audio(sampling_rate=SAMPLE_RATE))
 
 

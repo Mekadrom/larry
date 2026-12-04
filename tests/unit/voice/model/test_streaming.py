@@ -3,18 +3,20 @@ import torch
 
 from larry.voice.model.speech_decoder import SpeechDecoderModel
 from larry.voice.model.vocoder import LarryVocoder
-from tests.unit.voice.model.test_speech_decoder import _batch
-from tests.unit.voice.model.test_speech_decoder import _model as tiny_decoder
-from tests.unit.voice.model.test_vocoder import TINY
+from tests.helpers.voice import (
+    TINY_VOCODER,
+    speech_decoder_batch,
+    tiny_speech_decoder,
+    tiny_vocoder,
+    with_active_output,
+)
 
 UPSAMPLE = 4
 CHUNK = 6
 
 
 def _active_decoder(**overrides: object) -> SpeechDecoderModel:
-    model = tiny_decoder(**overrides).eval()
-    torch.nn.init.normal_(model.backbone.out.weight, std=0.1)
-    return model
+    return with_active_output(tiny_speech_decoder(**overrides).eval())
 
 
 def _prosody(frames: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -33,7 +35,7 @@ def _prosody(frames: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 @pytest.mark.parametrize("cfg_scale", [1.0, 2.0])
 def test_streamed_mels_match_offline_chunked_generation(overrides: dict[str, object], cfg_scale: float) -> None:
     model = _active_decoder(**overrides)
-    batch = _batch()
+    batch = speech_decoder_batch()
     unit_ids, speakers = batch["unit_ids"][:1], batch["speaker_ids"][:1]
     frames = unit_ids.shape[1] * UPSAMPLE
     contour, voiced, aperiodicity = _prosody(frames)
@@ -61,7 +63,7 @@ def test_streamed_mels_match_offline_chunked_generation(overrides: dict[str, obj
 
 def test_streams_reject_oversized_chunks_and_pushes_after_a_short_one() -> None:
     model = _active_decoder()
-    unit_ids = _batch()["unit_ids"][:1]
+    unit_ids = speech_decoder_batch()["unit_ids"][:1]
     stream = model.stream(None, 1, steps=2, chunk_units=CHUNK)
 
     with pytest.raises(ValueError):
@@ -74,7 +76,7 @@ def test_streams_reject_oversized_chunks_and_pushes_after_a_short_one() -> None:
 
 def test_a_flat_contour_matches_a_flat_f0_track() -> None:
     model = _active_decoder()
-    batch = _batch()
+    batch = speech_decoder_batch()
     unit_ids, lengths, speakers = batch["unit_ids"][:1], torch.tensor([25]), batch["speaker_ids"][:1]
     frames = 25 * UPSAMPLE
     _, voiced, aperiodicity = _prosody(frames)
@@ -94,7 +96,7 @@ def test_a_flat_contour_matches_a_flat_f0_track() -> None:
 
 def test_a_contour_needs_voicing_and_excludes_f0() -> None:
     model = _active_decoder()
-    batch = _batch()
+    batch = speech_decoder_batch()
     args = (batch["unit_ids"][:1], torch.tensor([25]), None)
 
     with pytest.raises(ValueError):
@@ -104,16 +106,13 @@ def test_a_contour_needs_voicing_and_excludes_f0() -> None:
 
 
 def _active_vocoder() -> LarryVocoder:
-    torch.manual_seed(0)
-    vocoder = LarryVocoder(TINY).eval()
-    torch.nn.init.normal_(vocoder.backbone.out.weight, std=0.1)
-    return vocoder
+    return with_active_output(tiny_vocoder().eval())
 
 
 @pytest.mark.parametrize("sizes", [[7, 5, 13, 15], [1] * 40, [40]])
 def test_one_step_streamed_audio_matches_offline_vocoding(sizes: list[int]) -> None:
     vocoder = _active_vocoder()
-    mels = torch.randn(1, TINY.n_mels, sum(sizes), generator=torch.Generator().manual_seed(0)) - 3
+    mels = torch.randn(1, TINY_VOCODER.n_mels, sum(sizes), generator=torch.Generator().manual_seed(0)) - 3
     frames = mels.shape[-1] * vocoder.mel_upsample
     noise = torch.randn(1, 2 * vocoder.n_bins, frames, generator=torch.Generator().manual_seed(1))
     offline = vocoder.generate(mels, torch.tensor([mels.shape[-1]]), steps=1, noise=noise).waveforms
@@ -135,12 +134,12 @@ def test_one_step_streamed_audio_matches_offline_vocoding(sizes: list[int]) -> N
 
 def test_streamed_audio_is_continuous_with_default_settings() -> None:
     vocoder = _active_vocoder()
-    mels = torch.randn(1, TINY.n_mels, 60, generator=torch.Generator().manual_seed(0)) - 3
+    mels = torch.randn(1, TINY_VOCODER.n_mels, 60, generator=torch.Generator().manual_seed(0)) - 3
     stream = vocoder.stream(steps=4, generator=torch.Generator().manual_seed(2))
 
     pieces = [stream.push(mels[..., i:i + 10]) for i in range(0, 60, 10)] + [stream.finish()]
 
-    assert sum(p.shape[-1] for p in pieces) == (60 * 2 - 1) * TINY.stft_hop_length
+    assert sum(p.shape[-1] for p in pieces) == (60 * 2 - 1) * TINY_VOCODER.stft_hop_length
     assert stream.mels is not None and stream.mels.shape[-1] <= stream.left_context + stream.lookahead
     assert all(torch.isfinite(p).all() for p in pieces)
 
@@ -151,4 +150,4 @@ def test_vocoder_streams_validate_their_windows() -> None:
     with pytest.raises(ValueError):
         vocoder.stream(steps=1, lookahead=1)
     with pytest.raises(ValueError):
-        vocoder.stream(steps=1, crossfade=TINY.hop_length + 1)
+        vocoder.stream(steps=1, crossfade=TINY_VOCODER.hop_length + 1)

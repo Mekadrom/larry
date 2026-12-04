@@ -4,7 +4,7 @@ import pytest
 
 from larry.common.config.data.preprocessing.dataset_configs import IndexedSourceDatasetConfig
 from larry.common.data.dataset_providers import DatasetProvider, IndexedSourceDatasetProvider
-from tests.helpers.common import write_parquet_split
+from tests.helpers.common import write_parquet_split, write_parquet_splits
 
 
 def _source(root: Path) -> Path:
@@ -16,9 +16,7 @@ def _source(root: Path) -> Path:
 
 
 def _index(root: Path, splits: dict[str, dict[str, list]]) -> Path:
-    for split, columns in splits.items():
-        write_parquet_split(root / "index", split, columns)
-    return root / "index"
+    return write_parquet_splits(root / "index", splits)
 
 
 def _provider(index: Path, source: Path | None, split_sources: dict[str, str]) -> IndexedSourceDatasetProvider:

@@ -4,58 +4,32 @@ import numpy as np
 import pytest
 import torch
 
-from larry.common.config.model.model_configs import AttentionModuleConfig, LarryRecurrentTrunkConfig
+from larry.common.config.model.model_configs import AttentionModuleConfig
 from larry.common.model.attention import LarryAttention
 from larry.common.model.kv_cache import KVCache
 from larry.multimodal.config.model.model_configs import (
+    ImageCodaConfig,
     ImagePreludeConfig,
-    LarryMultimodalModelConfig,
     TextModuleConfig,
-    VoiceCodaConfig,
     VoiceModuleConfig,
     VoicePreludeConfig,
 )
 from larry.multimodal.data.dataloading.dataloading import PretrainingMultimodalCollator
 from larry.multimodal.model.multimodal_model import LarryMultimodalModel
 from larry.multimodal.processor import processor as P
-
-D_MODEL = 32
-N_UNITS = 9
-BLOCK = {
-    "d_model": D_MODEL,
-    "n_heads": 2,
-    "n_query_groups": 2,
-    "rotary_embedding_dim": 16,
-    "max_seq_len": 128,
-    "attention_dropout_p": 0.0,
-    "proj_dropout_p": 0.0,
-    "mlp_dropout_p": 0.0,
-}
-SPLIT = {"use_split_rope": True, "split_rope_local_axes": 2}
-
-
-def _config(text_vocab_size: int, **overrides: Any) -> LarryMultimodalModelConfig:
-    text = TextModuleConfig(vocab_size=text_vocab_size, n_layers=1, embedding_dim=16, **BLOCK, **SPLIT)
-    coda = TextModuleConfig(vocab_size=text_vocab_size, n_layers=1, embedding_dim=16, **BLOCK, **SPLIT)
-    return LarryMultimodalModelConfig(**{
-        "d_model": D_MODEL,
-        "text_prelude_config": text,
-        "text_coda_config": coda,
-        "voice_prelude_config": VoicePreludeConfig(vocab_size=N_UNITS, fsq_levels=[3, 3], n_layers=1, **BLOCK),
-        "voice_coda_config": VoiceCodaConfig(vocab_size=N_UNITS + 1, n_layers=1, **BLOCK, **SPLIT),
-        "recurrent_trunk_config": LarryRecurrentTrunkConfig(
-            n_layers=1, thought_state_init="zero", mean_thinking_steps=2, backprop_depth=1, exit_criteria="none",
-            **BLOCK, **SPLIT,
-        ),
-        "include_modes": ["text", "voice"],
-        "include_tasks": ["text_only", "text_voice", "voice_text"],
-        **overrides,
-    })
-
-
-def _model(collator: PretrainingMultimodalCollator) -> LarryMultimodalModel:
-    torch.manual_seed(0)
-    return LarryMultimodalModel(_config(collator.processor.text_tokenizer.vocab_size() + P.EOV + 1)).eval()
+from tests.helpers.multimodal_builders import (
+    BLOCK,
+    D_MODEL,
+    N_UNITS,
+    SPLIT,
+    forward,
+    image_configs,
+    model_config,
+    special,
+    specials,
+    tiny_model,
+    vocab,
+)
 
 
 def _items() -> list[dict[str, Any]]:
@@ -66,28 +40,32 @@ def _items() -> list[dict[str, Any]]:
     ]
 
 
-def _forward(model: LarryMultimodalModel, batch: dict[str, Any]) -> Any:
-    keys = ("input_ids", "modality_ids", "input_lengths", "voice_unit_ids", "voice_unit_id_lengths")
-    return model(**{key: batch[key] for key in keys}, is_synthesis=batch["is_synthesis_mask"])
+def _outputs(collator: PretrainingMultimodalCollator, items: list[dict[str, Any]]) -> tuple[Any, dict[str, Any], Any]:
+    model = tiny_model(collator)
+    batch = collator(items)
+    with torch.no_grad():
+        return model, batch, forward(model, batch)
 
 
-def _special(collator: PretrainingMultimodalCollator, offset: int) -> int:
-    return collator.processor.text_tokenizer.vocab_size() + offset
+def _prelude_only_model(collator: PretrainingMultimodalCollator) -> LarryMultimodalModel:
+    return tiny_model(collator, image_prelude_config=ImagePreludeConfig(n_layers=1, latent_channels=3, **BLOCK))
+
+
+def _trunk_inputs(model: LarryMultimodalModel) -> dict[str, torch.Tensor]:
+    seen: dict[str, torch.Tensor] = {}
+    model.recurrent_block.register_forward_pre_hook(lambda _, args: seen.update(x=args[0]))
+    return seen
 
 
 def test_the_lm_head_is_tied_to_the_text_embedding(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
+    model = tiny_model(collator)
 
     assert model.text_coda.lm_head.weight is model.text_prelude.wte.weight
     assert model.special_base == collator.processor.text_tokenizer.vocab_size()
 
 
 def test_logits_and_targets_line_up_for_each_routed_head(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    batch = collator(_items())
-
-    with torch.no_grad():
-        out = _forward(model, batch)
+    model, batch, out = _outputs(collator, _items())
 
     assert out.logits.shape == (int(out.text_route.sum()), model.config.text_prelude_config.vocab_size)
     assert out.text_targets.shape == (int(out.text_route.sum()),)
@@ -97,15 +75,10 @@ def test_logits_and_targets_line_up_for_each_routed_head(collator: PretrainingMu
 
 
 def test_routes_follow_the_target_token(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    batch = collator(_items())
-
-    with torch.no_grad():
-        out = _forward(model, batch)
+    _, batch, out = _outputs(collator, _items())
 
     ids = batch["input_ids"][0]
-    bov = int((ids == _special(collator, P.BOV)).nonzero())
-    eov = int((ids == _special(collator, P.EOV)).nonzero())
+    bov, eov = (int((ids == token).nonzero()) for token in specials(collator, P.BOV, P.EOV))
     length = int(batch["input_lengths"][0])
     assert out.text_route[0, bov - 1]
     assert out.voice_route[0, bov:eov].all()
@@ -114,22 +87,14 @@ def test_routes_follow_the_target_token(collator: PretrainingMultimodalCollator)
 
 
 def test_voice_targets_are_the_generated_units_then_the_eov_class(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    batch = collator(_items())
-
-    with torch.no_grad():
-        out = _forward(model, batch)
+    _, _, out = _outputs(collator, _items())
 
     assert out.voice_targets.flatten().tolist() == [4, 5, 6, N_UNITS]
     assert not out.voice_route[1].any()
 
 
 def test_text_targets_are_the_next_input_ids(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    batch = collator(_items())
-
-    with torch.no_grad():
-        out = _forward(model, batch)
+    _, batch, out = _outputs(collator, _items())
 
     row = 2
     length = int(batch["input_lengths"][row])
@@ -138,13 +103,13 @@ def test_text_targets_are_the_next_input_ids(collator: PretrainingMultimodalColl
 
 
 def test_padding_and_other_rows_do_not_change_a_rows_outputs(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
+    model = tiny_model(collator)
     alone = collator(_items()[:1])
     batched = collator(_items())
 
     with torch.no_grad():
-        single = _forward(model, alone)
-        together = _forward(model, batched)
+        single = forward(model, alone)
+        together = forward(model, batched)
 
     n_text = int(single.text_route.sum())
     n_voice = int(single.voice_route.sum())
@@ -153,8 +118,8 @@ def test_padding_and_other_rows_do_not_change_a_rows_outputs(collator: Pretraini
 
 
 def test_unit_embeddings_reach_the_trunk(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator).train()
-    out = _forward(model, collator(_items()))
+    model = tiny_model(collator).train()
+    out = forward(model, collator(_items()))
 
     out.logits.logsumexp(-1).mean().backward()
 
@@ -165,11 +130,7 @@ def test_unit_embeddings_reach_the_trunk(collator: PretrainingMultimodalCollator
 
 
 def test_text_only_batches_skip_the_voice_modules(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    batch = collator([{"text": "hello there", "source": 0}])
-
-    with torch.no_grad():
-        out = _forward(model, batch)
+    _, batch, out = _outputs(collator, [{"text": "hello there", "source": 0}])
 
     assert out.voice_logits is None and out.voice_targets is None
     assert int(out.text_route.sum()) == int(batch["input_lengths"][0]) - 1
@@ -178,8 +139,8 @@ def test_text_only_batches_skip_the_voice_modules(collator: PretrainingMultimoda
 def test_the_attention_mask_is_causal_bidirectional_within_an_image_and_hides_padding(
         collator: PretrainingMultimodalCollator,
 ) -> None:
-    model = _model(collator)
-    boi, iph, eoi = (_special(collator, offset) for offset in (P.BOI, P.IPH, P.EOI))
+    model = tiny_model(collator)
+    boi, iph, eoi = specials(collator, P.BOI, P.IPH, P.EOI)
     input_ids = torch.tensor([[3, boi, iph, iph, iph, eoi, boi, iph, iph, eoi, 4, 0]])
 
     valid = model.key_valid(input_ids, torch.tensor([11]))
@@ -194,11 +155,8 @@ def test_the_attention_mask_is_causal_bidirectional_within_an_image_and_hides_pa
 
 
 def test_position_ids_index_voice_units_and_image_rows_and_columns(collator: PretrainingMultimodalCollator) -> None:
-    torch.manual_seed(0)
-    vocab = collator.processor.text_tokenizer.vocab_size() + P.EOV + 1
-    image_prelude = ImagePreludeConfig(n_layers=1, latent_channels=3, **BLOCK)
-    model = LarryMultimodalModel(_config(vocab, image_prelude_config=image_prelude))
-    bov, vph, eov, boi, iph, eoi = (_special(collator, o) for o in (P.BOV, P.VPH, P.EOV, P.BOI, P.IPH, P.EOI))
+    model = _prelude_only_model(collator)
+    bov, vph, eov, boi, iph, eoi = specials(collator, P.BOV, P.VPH, P.EOV, P.BOI, P.IPH, P.EOI)
     input_ids = torch.tensor([
         [3, bov, vph, vph, vph, eov, 4, 0, 0, 0],
         [boi, iph, iph, iph, iph, iph, iph, eoi, 3, 4],
@@ -215,9 +173,9 @@ def test_position_ids_index_voice_units_and_image_rows_and_columns(collator: Pre
 
 def test_vocab_sizes_are_validated(collator: PretrainingMultimodalCollator) -> None:
     with pytest.raises(ValueError, match="tied"):
-        _config(40, text_coda_config=TextModuleConfig(vocab_size=41, embedding_dim=16, **BLOCK))
+        model_config(40, text_coda_config=TextModuleConfig(vocab_size=41, embedding_dim=16, **BLOCK))
     with pytest.raises(ValueError, match="eov"):
-        _config(40, voice_coda_config=VoiceModuleConfig(vocab_size=N_UNITS, **BLOCK))
+        model_config(40, voice_coda_config=VoiceModuleConfig(vocab_size=N_UNITS, **BLOCK))
 
 
 def _attention(**overrides: Any) -> LarryAttention:
@@ -291,8 +249,8 @@ def test_run_index_restarts_for_each_run() -> None:
 
 
 def test_generated_voice_slots_stay_causal(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    bov, vph, eov = (_special(collator, offset) for offset in (P.BOV, P.VPH, P.EOV))
+    model = tiny_model(collator)
+    bov, vph, eov = specials(collator, P.BOV, P.VPH, P.EOV)
     input_ids = torch.tensor([[3, bov, vph, vph, vph, eov]])
 
     mask = model.attention_mask(input_ids, model.key_valid(input_ids, None), torch.tensor([True]))[0, 0]
@@ -305,11 +263,8 @@ def test_image_patches_fill_their_slots_in_order_and_padding_patches_are_dropped
 ) -> None:
     from larry.multimodal.model.multimodal_model import LarryModalityModuleOutput
 
-    torch.manual_seed(0)
-    vocab = collator.processor.text_tokenizer.vocab_size() + P.EOV + 1
-    image_prelude = ImagePreludeConfig(n_layers=1, latent_channels=3, **BLOCK)
-    model = LarryMultimodalModel(_config(vocab, image_prelude_config=image_prelude)).eval()
-    boi, iph, eoi = (_special(collator, offset) for offset in (P.BOI, P.IPH, P.EOI))
+    model = _prelude_only_model(collator)
+    boi, iph, eoi = specials(collator, P.BOI, P.IPH, P.EOI)
     input_ids = torch.tensor([[3, boi, iph, iph, eoi, 4], [boi, iph, iph, eoi, 3, 4]])
     images = torch.zeros(2, 3, 4, 4)
     image_sizes = torch.tensor([[4, 2], [2, 4]])
@@ -318,21 +273,19 @@ def test_image_patches_fill_their_slots_in_order_and_padding_patches_are_dropped
     model.image_prelude.forward = lambda *_: LarryModalityModuleOutput(
         logits=patch_ids[..., None].expand(2, 4, D_MODEL)
     )
-    seen: dict[str, torch.Tensor] = {}
-    model.recurrent_block.register_forward_pre_hook(lambda _, args: seen.update(x=args[0]))
+    seen = _trunk_inputs(model)
 
     with torch.no_grad():
         model(input_ids, torch.zeros_like(input_ids), images=images, image_sizes=image_sizes)
 
-    slots = input_ids == _special(collator, P.IPH)
+    slots = input_ids == special(collator, P.IPH)
     assert seen["x"][slots][:, 0].tolist() == [0.0, 1.0, 10.0, 12.0]
     assert (seen["x"][slots] == seen["x"][slots][:, :1]).all()
 
 
 def test_cached_chunked_decoding_matches_a_full_forward(collator: PretrainingMultimodalCollator) -> None:
     torch.manual_seed(0)
-    vocab = collator.processor.text_tokenizer.vocab_size() + P.EOV + 1
-    config = _config(vocab)
+    config = model_config(vocab(collator))
     config.recurrent_trunk_config.kv_cache_strategy = "per_iteration"
     model = LarryMultimodalModel(config).eval()
     input_ids = torch.tensor([collator.processor.text_tokenizer.encode("say this out loud hello there")[:8]])
@@ -410,7 +363,7 @@ def test_voice_prelude_decodes_one_unit_at_a_time_with_its_cache_and_conv_state(
 def test_the_voice_head_is_tied_to_the_prelude_unit_embeddings_with_its_own_eov_row(
         collator: PretrainingMultimodalCollator,
 ) -> None:
-    model = _model(collator)
+    model = tiny_model(collator)
     x = torch.randn(5, D_MODEL)
 
     logits = model.voice_coda.head(x, model.voice_prelude.unit_embeddings())
@@ -422,17 +375,17 @@ def test_the_voice_head_is_tied_to_the_prelude_unit_embeddings_with_its_own_eov_
 
 
 def test_voice_loss_trains_every_tied_unit_row(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator).train()
+    model = tiny_model(collator).train()
 
-    _forward(model, collator(_items())).voice_logits.logsumexp(-1).mean().backward()
+    forward(model, collator(_items())).voice_logits.logsumexp(-1).mean().backward()
 
     assert model.voice_prelude.ute.weight.grad.abs().sum(-1).gt(0).all()
     assert model.voice_coda.eov.grad.abs().sum() > 0
 
 
 def test_input_voice_is_bidirectional_in_the_trunk_mask(collator: PretrainingMultimodalCollator) -> None:
-    model = _model(collator)
-    bov, vph, eov = (_special(collator, offset) for offset in (P.BOV, P.VPH, P.EOV))
+    model = tiny_model(collator)
+    bov, vph, eov = specials(collator, P.BOV, P.VPH, P.EOV)
     input_ids = torch.tensor([[bov, vph, vph, vph, eov, 3]] * 2)
 
     mask = model.attention_mask(input_ids, model.key_valid(input_ids, None), torch.tensor([False, True]))[:, 0]
@@ -473,21 +426,8 @@ def test_padding_patches_do_not_change_the_image_preludes_real_patches() -> None
     assert torch.allclose(among_padding[:, :2], alone, atol=1e-5)
 
 
-def _image_model(collator: PretrainingMultimodalCollator, with_prelude: bool = True) -> LarryMultimodalModel:
-    from larry.multimodal.config.model.model_configs import ImageCodaConfig
-
-    torch.manual_seed(0)
-    vocab = collator.processor.text_tokenizer.vocab_size() + P.EOV + 1
-    image = {"n_layers": 1, "latent_channels": 3, **BLOCK, **SPLIT}
-    return LarryMultimodalModel(_config(
-        vocab,
-        image_prelude_config=ImagePreludeConfig(**image) if with_prelude else None,
-        image_coda_config=ImageCodaConfig(max_query_grid=8, **image),
-    )).eval()
-
-
 def _image_batch(collator: PretrainingMultimodalCollator) -> dict[str, torch.Tensor]:
-    boi, iph, eoi, eos = (_special(collator, offset) for offset in (P.BOI, P.IPH, P.EOI, P.EOS))
+    boi, iph, eoi, eos = specials(collator, P.BOI, P.IPH, P.EOI, P.EOS)
     generator = torch.Generator().manual_seed(0)
     return {
         "input_ids": torch.tensor([[3, boi, iph, iph, eoi, eos], [boi, iph, iph, eoi, 3, eos]]),
@@ -501,7 +441,7 @@ def _image_batch(collator: PretrainingMultimodalCollator) -> dict[str, torch.Ten
 def test_synthesis_slots_hold_queries_and_route_to_the_image_coda_unshifted(
         collator: PretrainingMultimodalCollator,
 ) -> None:
-    model = _image_model(collator)
+    model = tiny_model(collator, **image_configs())
     batch = _image_batch(collator)
     called_with: list[torch.Tensor] = []
     forward = model.image_prelude.forward
@@ -510,7 +450,7 @@ def test_synthesis_slots_hold_queries_and_route_to_the_image_coda_unshifted(
     with torch.no_grad():
         out = model(**batch)
 
-    slots = batch["input_ids"] == _special(collator, P.IPH)
+    slots = batch["input_ids"] == special(collator, P.IPH)
     assert torch.equal(out.image_route, slots & torch.tensor([[True], [False]]))
     assert not (out.text_route & slots).any()
     assert out.text_route[0, 0] and not out.text_route[0, 1]
@@ -518,7 +458,7 @@ def test_synthesis_slots_hold_queries_and_route_to_the_image_coda_unshifted(
 
 
 def test_image_flow_targets_cover_only_the_real_patches(collator: PretrainingMultimodalCollator) -> None:
-    model = _image_model(collator)
+    model = tiny_model(collator, **image_configs())
     batch = _image_batch(collator)
 
     with torch.no_grad():
@@ -533,7 +473,7 @@ def test_image_flow_targets_cover_only_the_real_patches(collator: PretrainingMul
 
 
 def test_text_to_image_needs_no_image_prelude(collator: PretrainingMultimodalCollator) -> None:
-    model = _image_model(collator, with_prelude=False)
+    model = tiny_model(collator, **image_configs(with_prelude=False))
     batch = _image_batch(collator)
     batch = {key: value[:1] for key, value in batch.items()}
 
@@ -545,10 +485,9 @@ def test_text_to_image_needs_no_image_prelude(collator: PretrainingMultimodalCol
 
 
 def test_image_queries_follow_their_patch_row_and_column(collator: PretrainingMultimodalCollator) -> None:
-    model = _image_model(collator)
+    model = tiny_model(collator, **image_configs())
     batch = _image_batch(collator)
-    seen: dict[str, torch.Tensor] = {}
-    model.recurrent_block.register_forward_pre_hook(lambda _, args: seen.update(x=args[0]))
+    seen = _trunk_inputs(model)
 
     with torch.no_grad():
         model(**batch)
@@ -559,7 +498,7 @@ def test_image_queries_follow_their_patch_row_and_column(collator: PretrainingMu
 
 
 def test_image_synthesis_needs_image_sizes_for_its_queries(collator: PretrainingMultimodalCollator) -> None:
-    model = _image_model(collator)
+    model = tiny_model(collator, **image_configs())
     batch = _image_batch(collator)
     del batch["image_sizes"]
 
@@ -568,7 +507,7 @@ def test_image_synthesis_needs_image_sizes_for_its_queries(collator: Pretraining
 
 
 def test_image_sampling_returns_latents_of_the_requested_grid(collator: PretrainingMultimodalCollator) -> None:
-    model = _image_model(collator)
+    model = tiny_model(collator, **image_configs())
     states = torch.randn(2, 6, D_MODEL)
     mask = torch.ones(2, 6, dtype=torch.bool)
     positions = torch.stack([torch.arange(6), torch.arange(6) // 3, torch.arange(6) % 3], dim=-1).expand(2, 6, 3)
@@ -586,14 +525,12 @@ def test_image_sampling_returns_latents_of_the_requested_grid(collator: Pretrain
 ])
 def test_module_configs_are_validated(overrides: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        _config(40, **overrides)
+        model_config(40, **overrides)
 
 
 def test_image_prelude_and_coda_must_share_a_latent_layout() -> None:
-    from larry.multimodal.config.model.model_configs import ImageCodaConfig
-
     with pytest.raises(ValueError, match="latent_channels"):
-        _config(
+        model_config(
             40,
             image_prelude_config=ImagePreludeConfig(latent_channels=4, **BLOCK),
             image_coda_config=ImageCodaConfig(latent_channels=8, **BLOCK),

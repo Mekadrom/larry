@@ -9,6 +9,8 @@ import pytest
 
 from larry.image.config.preprocessing.image_dataset_configs import WikimediaCommonsCachedDatasetConfig
 from larry.image.data.preprocessing.image_dataset_providers import WikimediaCommonsCachedDatasetProvider
+from tests.helpers.common import metadata_rows
+from tests.helpers.image_providers import cached_provider
 
 CC0, PUBLIC_DOMAIN, COPYRIGHTED, CC_BY_SA = "Q6938433", "Q19652", "Q50423863", "Q14946043"
 US_GOVERNMENT = "Q60671452"
@@ -72,23 +74,17 @@ ENTITIES = [
 
 
 def _provider(tmp_path: Path, **overrides: Any) -> WikimediaCommonsCachedDatasetProvider:
-    config = WikimediaCommonsCachedDatasetConfig(**{
-        "download_extract_cache_dir": str(tmp_path), "cache_dir": str(tmp_path / "hf"), **overrides,
-    })
-    provider = WikimediaCommonsCachedDatasetProvider(config)
+    provider = cached_provider(
+        WikimediaCommonsCachedDatasetProvider, WikimediaCommonsCachedDatasetConfig, tmp_path, **overrides,
+    )
     lines = ["["] + [json.dumps(e) + ("," if i < len(ENTITIES) - 1 else "") for i, e in enumerate(ENTITIES)] + ["]"]
     with gzip.open(provider.mediainfo_path, "wt") as f:
         f.write("\n".join(lines) + "\n")
     return provider
 
 
-def _rows(provider: WikimediaCommonsCachedDatasetProvider) -> list[dict[str, Any]]:
-    provider.load_secondary_data()
-    return pq.read_table(provider.metadata_path).to_pylist()
-
-
 def test_public_domain_and_cc0_raster_images_with_sizes_are_kept(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path))
+    rows = metadata_rows(_provider(tmp_path))
 
     assert [r["id"] for r in rows] == ["M1", "M3"]
     fox = rows[0]
@@ -99,13 +95,13 @@ def test_public_domain_and_cc0_raster_images_with_sizes_are_kept(tmp_path: Path)
 
 
 def test_licenses_are_normalized_with_us_government_works_told_apart(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path, require_dimensions=False))
+    rows = metadata_rows(_provider(tmp_path, require_dimensions=False))
 
     assert [r["license"] for r in rows] == ["PD-USGov", "CC0", "PD"]
 
 
 def test_creators_come_from_items_and_author_qualifiers(tmp_path: Path) -> None:
-    rows = {r["id"]: r for r in _rows(_provider(tmp_path))}
+    rows = {r["id"]: r for r in metadata_rows(_provider(tmp_path))}
 
     assert rows["M3"]["creator"] == "Q42; Jane Doe; JaneD"
     assert rows["M1"]["creator"] is None
@@ -119,7 +115,7 @@ def test_unmapped_licenses_are_rejected(tmp_path: Path) -> None:
 
 
 def test_large_files_use_a_standard_thumbnail_and_small_ones_the_original(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path))
+    rows = metadata_rows(_provider(tmp_path))
 
     digest = hashlib.md5(b"Public_domain_photo.jpg").hexdigest()
     assert rows[0]["image_url"] == (
@@ -133,7 +129,7 @@ def test_large_files_use_a_standard_thumbnail_and_small_ones_the_original(tmp_pa
 
 
 def test_files_without_dimensions_can_be_kept_as_originals(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path, require_dimensions=False))
+    rows = metadata_rows(_provider(tmp_path, require_dimensions=False))
 
     assert [r["id"] for r in rows] == ["M1", "M3", "M5"]
     assert "/thumb/" not in rows[2]["image_url"]

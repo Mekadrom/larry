@@ -1,5 +1,3 @@
-import io
-
 import pytest
 from datasets import Dataset, Image
 from PIL import Image as PILImage
@@ -9,14 +7,13 @@ from larry.common.data.preprocessing.preprocessors import ColumnCastingPreproces
 from larry.image.config.preprocessing.image_pruner_configs import ImageAspectRatioPrunerConfig
 from larry.image.data.preprocessing.image_pruners import ImageAspectRatioPruner
 from tests.helpers.common import provenance
+from tests.helpers.image_fixtures import image_bytes
 
 SIZES = [(512, 512), (2048, 512), (2100, 512), (512, 2100), (40, 12)]
 
 
 def _jpeg(width: int, height: int) -> bytes:
-    buffer = io.BytesIO()
-    PILImage.new("RGB", (width, height), (90, 120, 150)).save(buffer, format="JPEG")
-    return buffer.getvalue()
+    return image_bytes(PILImage.new("RGB", (width, height), (90, 120, 150)), "JPEG")
 
 
 def _dataset() -> Dataset:
@@ -25,13 +22,17 @@ def _dataset() -> Dataset:
     ).cast_column("image", Image())
 
 
+def _undecoded(dataset: Dataset) -> Dataset:
+    return ColumnCastingPreprocessor(
+        provenance(), ColumnCastingPreprocessorConfig(column_casts={"image": "image_no_decode"})
+    ).preprocess_dataset(dataset)
+
+
 @pytest.mark.parametrize("decode", [True, False])
 def test_images_wider_or_taller_than_the_limit_are_pruned(decode: bool) -> None:
     dataset = _dataset()
     if not decode:
-        dataset = ColumnCastingPreprocessor(
-            provenance(), ColumnCastingPreprocessorConfig(column_casts={"image": "image_no_decode"})
-        ).preprocess_dataset(dataset)
+        dataset = _undecoded(dataset)
 
     kept = ImageAspectRatioPruner(provenance(), ImageAspectRatioPrunerConfig(num_proc=1)).preprocess_dataset(dataset)
 
@@ -39,8 +40,6 @@ def test_images_wider_or_taller_than_the_limit_are_pruned(decode: bool) -> None:
 
 
 def test_the_cast_leaves_image_bytes_undecoded() -> None:
-    cast = ColumnCastingPreprocessor(
-        provenance(), ColumnCastingPreprocessorConfig(column_casts={"image": "image_no_decode"})
-    ).preprocess_dataset(_dataset())
+    cast = _undecoded(_dataset())
 
     assert isinstance(cast[0]["image"]["bytes"], bytes)

@@ -1,12 +1,13 @@
 from pathlib import Path
 from typing import Any
 
-import pyarrow.parquet as pq
 import pytest
 
 from larry.common.data.licenses import License
 from larry.image.config.preprocessing.image_dataset_configs import EuropeanaCachedDatasetConfig
 from larry.image.data.preprocessing.image_dataset_providers import EuropeanaCachedDatasetProvider
+from tests.helpers.common import metadata_rows
+from tests.helpers.image_providers import FakeSession, api_provider
 
 CC0 = "http://creativecommons.org/publicdomain/zero/1.0/"
 MARK = "http://creativecommons.org/publicdomain/mark/1.0/"
@@ -38,49 +39,12 @@ def _facets(*providers: str) -> dict[str, Any]:
     return {"facets": [{"name": "DATA_PROVIDER", "fields": [{"label": p, "count": 1} for p in providers]}]}
 
 
-class Response:
-    def __init__(self, body: dict[str, Any]) -> None:
-        self.body = body
-        self.status_code = 200
-
-    def json(self) -> dict[str, Any]:
-        return self.body
-
-    def raise_for_status(self) -> None:
-        ...
-
-
-class Session:
-    def __init__(self, pages: list[dict[str, Any]]) -> None:
-        self.pages = pages
-        self.calls: list[list[tuple[str, str]]] = []
-        self.headers: dict[str, str] = {}
-
-    def get(self, url: str, params: list[tuple[str, str]] | None = None, **kwargs: Any) -> Response:
-        self.calls.append(list(params or []))
-        return Response(self.pages.pop(0))
-
-
 def _provider(
         tmp_path: Path, pages: list[dict[str, Any]], **overrides: Any,
-) -> tuple[EuropeanaCachedDatasetProvider, Session]:
-    (tmp_path / "dl").mkdir(parents=True, exist_ok=True)
-    key = tmp_path / "key"
-    key.write_text("secret")
-    config = EuropeanaCachedDatasetConfig(**{
-        "download_extract_cache_dir": str(tmp_path / "dl"), "cache_dir": str(tmp_path / "hf"),
-        "api_key_env_var": None, "api_key_file": str(key), "min_request_interval": 0.0, "retry_backoff": 0.0,
-        **overrides,
-    })
-    provider = EuropeanaCachedDatasetProvider(config)
-    session = Session(pages)
-    provider.__dict__["session"] = session
-    return provider, session
-
-
-def _rows(provider: EuropeanaCachedDatasetProvider) -> list[dict[str, Any]]:
-    provider.load_secondary_data()
-    return pq.read_table(provider.metadata_path).to_pylist()
+) -> tuple[EuropeanaCachedDatasetProvider, FakeSession]:
+    return api_provider(
+        EuropeanaCachedDatasetProvider, EuropeanaCachedDatasetConfig, tmp_path, pages, api_key=True, **overrides,
+    )
 
 
 def test_each_selected_provider_is_paged_by_cursor(tmp_path: Path) -> None:
@@ -92,23 +56,23 @@ def test_each_selected_provider_is_paged_by_cursor(tmp_path: Path) -> None:
         {"items": [_item("c", 'The "Quoted" Archive')]},
     ])
 
-    rows = _rows(provider)
+    rows = metadata_rows(provider)
 
     assert [r["id"] for r in rows] == ["91617/a", "91617/b", "91617/c"]
-    facet, first, second, _, quoted = session.calls
+    facet, first, second, _, quoted = session.params
     assert ("facet", "DATA_PROVIDER") in facet
     assert ("qf", 'DATA_PROVIDER:"Upplands Museum"') in first and ("cursor", "*") in first
     assert ("cursor", "c1") in second
     assert ("qf", 'DATA_PROVIDER:"The \\"Quoted\\" Archive"') in quoted
     assert {("qf", f'RIGHTS:"{CC0}"'), ("qf", f'RIGHTS:"{MARK}"'), ("qf", "IMAGE_SIZE:large")} <= set(first)
     assert ("wskey", "secret") in first
-    assert not any("Rijksmuseum" in value for call in session.calls[1:] for _, value in call)
+    assert not any("Rijksmuseum" in value for call in session.params[1:] for _, value in call)
 
 
 def test_only_the_records_own_language_is_kept(tmp_path: Path) -> None:
     provider, _ = _provider(tmp_path, [_facets("Upplands Museum"), {"items": [_item("a", "Upplands Museum")]}])
 
-    row = _rows(provider)[0]
+    row = metadata_rows(provider)[0]
 
     assert row["title"] == "Tryck"
     assert row["description"] == "Akvarell på papper. Mönstrad i svart och rött."
@@ -124,7 +88,7 @@ def test_a_translation_alone_is_not_used(tmp_path: Path) -> None:
     item = _item("a", "Upplands Museum", dcTitleLangAware={"en": ["Pressure"]}, dcDescriptionLangAware={"en": ["x"]})
     provider, _ = _provider(tmp_path, [_facets("Upplands Museum"), {"items": [item]}])
 
-    row = _rows(provider)[0]
+    row = metadata_rows(provider)[0]
 
     assert row["title"] is None and row["description"] is None
 
@@ -144,7 +108,7 @@ def test_specimen_providers_are_flagged_and_unusable_records_skipped(tmp_path: P
         ]},
     ])
 
-    rows = _rows(provider)
+    rows = metadata_rows(provider)
 
     assert [r["id"] for r in rows] == ["91617/a", "91617/e", "91617/d"]
     assert all(r["generation_excluded"] and r["generation_exclusion_reasons"] == ["specimen"] for r in rows)
@@ -164,8 +128,8 @@ def test_a_split_reuses_the_shared_shards(tmp_path: Path) -> None:
     split, session = _provider(tmp_path / "split", [_facets("Upplands Museum", "Naturalis Biodiversity Center")],
                                shards_dir=str(shards), providers=["Naturalis Biodiversity Center"])
 
-    assert [r["id"] for r in _rows(split)] == ["91617/b"]
-    assert len(session.calls) == 1
+    assert [r["id"] for r in metadata_rows(split)] == ["91617/b"]
+    assert len(session.params) == 1
 
 
 def test_a_truncated_provider_list_is_refused(tmp_path: Path) -> None:

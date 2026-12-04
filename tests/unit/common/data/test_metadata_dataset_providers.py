@@ -3,7 +3,6 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-import pyarrow.parquet as pq
 import pytest
 import requests
 
@@ -17,6 +16,7 @@ from larry.common.data.metadata_dataset_providers import (
     FilteredMetadataCachedDatasetProvider,
     PagedApiCachedDatasetProvider,
 )
+from tests.helpers.common import metadata_rows
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -61,13 +61,8 @@ def _units(tmp_path: Path, **overrides: Any) -> UnitsProvider:
     }))
 
 
-def _read(provider: FilteredMetadataCachedDatasetProvider) -> list[dict[str, Any]]:
-    provider.load_secondary_data()
-    return pq.read_table(provider.metadata_path).to_pylist()
-
-
 def test_units_are_merged_in_order_with_repeated_ids_dropped(tmp_path: Path) -> None:
-    rows = _read(_units(tmp_path))
+    rows = metadata_rows(_units(tmp_path))
 
     assert [r["id"] for r in rows] == ["x1", "x2", "x3", "x4"]
     assert rows[2]["title"] == "a/0:x3"
@@ -79,28 +74,28 @@ def test_every_row_has_the_attribution_columns(tmp_path: Path) -> None:
     assert {"id", "license", "license_raw", "creator", "source_url", "title", "description"} <= set(
         provider.schema.names
     )
-    assert _read(provider)[0]["creator"] is None
+    assert metadata_rows(provider)[0]["creator"] is None
 
 
 def test_deduplication_can_be_turned_off(tmp_path: Path) -> None:
-    rows = _read(_units(tmp_path, deduplicate_ids=False))
+    rows = metadata_rows(_units(tmp_path, deduplicate_ids=False))
 
     assert [r["id"] for r in rows] == ["x1", "x2", "x3", "x3", "x4", "x4"]
 
 
 def test_finished_units_are_not_redone(tmp_path: Path) -> None:
     first = _units(tmp_path)
-    rows = _read(first)
+    rows = metadata_rows(first)
     first.metadata_path.unlink()
     second = _units(tmp_path)
 
-    assert _read(second) == rows
+    assert metadata_rows(second) == rows
     assert first.finished == list(UnitsProvider.UNITS)
     assert second.requested == [] and second.finished == []
 
 
 def test_a_filtered_file_is_reused(tmp_path: Path) -> None:
-    _read(_units(tmp_path))
+    metadata_rows(_units(tmp_path))
     again = _units(tmp_path)
     again.load_secondary_data()
 
@@ -173,31 +168,31 @@ def _pages(tmp_path: Path, **kwargs: Any) -> PagesProvider:
 def test_pages_are_followed_until_the_cursor_runs_out(tmp_path: Path) -> None:
     provider = _pages(tmp_path)
 
-    assert [r["id"] for r in _read(provider)] == ["a", "b", "c", "d"]
+    assert [r["id"] for r in metadata_rows(provider)] == ["a", "b", "c", "d"]
     assert provider.requests == [("east", None), ("east", "c2"), ("east", "c3")]
 
 
 def test_each_unit_is_paged_on_its_own_and_finished_units_are_not_refetched(tmp_path: Path) -> None:
     first = _pages(tmp_path, units=("east", "west"))
-    rows = _read(first)
+    rows = metadata_rows(first)
     first.metadata_path.unlink()
     second = _pages(tmp_path, units=("east", "west"))
 
     assert [r["id"] for r in rows] == ["a", "b", "c", "d", "e"]
-    assert [r["id"] for r in _read(second)] == ["a", "b", "c", "d", "e"]
+    assert [r["id"] for r in metadata_rows(second)] == ["a", "b", "c", "d", "e"]
     assert second.requests == []
 
 
 def test_max_pages_limits_each_unit(tmp_path: Path) -> None:
     provider = _pages(tmp_path, max_pages=2)
 
-    assert [r["id"] for r in _read(provider)] == ["a", "b", "c"]
+    assert [r["id"] for r in metadata_rows(provider)] == ["a", "b", "c"]
 
 
 def test_failed_requests_are_retried(tmp_path: Path) -> None:
     provider = _pages(tmp_path, failures=2)
 
-    assert [r["id"] for r in _read(provider)] == ["a", "b", "c", "d"]
+    assert [r["id"] for r in metadata_rows(provider)] == ["a", "b", "c", "d"]
     assert [c for _, c in provider.requests] == [None, "c2", "c2", "c2", "c3"]
 
 

@@ -1,5 +1,7 @@
 import datetime
 import email.utils
+import gzip
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -123,23 +125,26 @@ class _Response:
         return None
 
     def iter_content(self, chunk_size: int) -> list[bytes]:
-        import gzip
         return [gzip.decompress(self.body) if "Content-Encoding" in self.headers else self.body]
+
+
+def _served(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, get: Callable[..., _Response],
+) -> SingleFileDownloader:
+    monkeypatch.setattr(requests, "get", get)
+    return SingleFileDownloader(
+        SingleFileDownloaderConfig(download_base_url="https://example.test", output_file_name=name), tmp_path
+    )
 
 
 @pytest.mark.parametrize(("name", "kept_compressed"), [("photos.csv.gz", True), ("page.html", False)])
 def test_gzip_encoded_downloads_keep_their_bytes_only_for_gz_files(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, kept_compressed: bool,
 ) -> None:
-    import gzip
     body = gzip.compress(b"photo_id\tlicense\n1\tCC0\n")
     response = _Response(body, {"Content-Encoding": "gzip", "Content-Length": str(len(body))})
-    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: response)
-    downloader = SingleFileDownloader(
-        SingleFileDownloaderConfig(download_base_url="https://example.test", output_file_name=name), tmp_path
-    )
 
-    downloader.ensure_downloaded()
+    _served(tmp_path, monkeypatch, name, lambda *args, **kwargs: response).ensure_downloaded()
 
     written = (tmp_path / name).read_bytes()
     assert written == (body if kept_compressed else gzip.decompress(body))
@@ -147,10 +152,7 @@ def test_gzip_encoded_downloads_keep_their_bytes_only_for_gz_files(
 
 def test_a_truncated_download_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     response = _Response(b"partial", {"Content-Length": "100"})
-    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: response)
-    downloader = SingleFileDownloader(
-        SingleFileDownloaderConfig(download_base_url="https://example.test", output_file_name="f.bin"), tmp_path
-    )
+    downloader = _served(tmp_path, monkeypatch, "f.bin", lambda *args, **kwargs: response)
 
     with pytest.raises(ValueError, match="Could not download"):
         downloader.ensure_downloaded()
@@ -167,12 +169,7 @@ def test_an_interrupted_download_resumes_from_its_partial_file(tmp_path: Path, m
         start = int(headers["Range"].removeprefix("bytes=").removesuffix("-"))
         return _Response(body[start:], {"Content-Length": str(len(body) - start)}, status_code=206)
 
-    monkeypatch.setattr(requests, "get", get)
-    downloader = SingleFileDownloader(
-        SingleFileDownloaderConfig(download_base_url="https://example.test", output_file_name="dump.bin"), tmp_path
-    )
-
-    downloader.ensure_downloaded()
+    _served(tmp_path, monkeypatch, "dump.bin", get).ensure_downloaded()
 
     assert requested[0]["Range"] == "bytes=6-"
     assert (tmp_path / "dump.bin").read_bytes() == body
@@ -181,11 +178,8 @@ def test_an_interrupted_download_resumes_from_its_partial_file(tmp_path: Path, m
 def test_a_server_ignoring_the_range_restarts_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     body = b"0123456789abcdef"
     (tmp_path / "dump.bin.part").write_bytes(b"stale")
-    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: _Response(body, {"Content-Length": str(len(body))}))
-    downloader = SingleFileDownloader(
-        SingleFileDownloaderConfig(download_base_url="https://example.test", output_file_name="dump.bin"), tmp_path
-    )
+    response = _Response(body, {"Content-Length": str(len(body))})
 
-    downloader.ensure_downloaded()
+    _served(tmp_path, monkeypatch, "dump.bin", lambda *args, **kwargs: response).ensure_downloaded()
 
     assert (tmp_path / "dump.bin").read_bytes() == body

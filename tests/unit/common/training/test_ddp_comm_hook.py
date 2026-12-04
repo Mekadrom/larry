@@ -1,16 +1,14 @@
-from types import SimpleNamespace
-
 import pytest
 from accelerate.utils import DDPCommunicationHookType, DistributedDataParallelKwargs, GradScalerKwargs
 
 from larry.multimodal.training.trainers import LarryMultimodalTrainer
 from larry.voice.training.voice_trainers import VocoderTrainer
-from tests.helpers.common import uninitialized
+from tests.helpers.common import with_config
 from tests.helpers.config_recipes import load_training
 
 
 def _trainer(cls: type, hook: str, state: dict | None = None) -> object:
-    return uninitialized(cls, _config=SimpleNamespace(ddp_comm_hook=hook, ddp_comm_state_option=state or {}))
+    return with_config(cls, ddp_comm_hook=hook, ddp_comm_state_option=state or {})
 
 
 def test_no_hook_leaves_the_trainers_handlers_alone() -> None:

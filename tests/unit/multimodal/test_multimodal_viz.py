@@ -21,9 +21,8 @@ from larry.multimodal.training.multimodal_viz_callbacks import (
 )
 from larry.voice.model.speech_decoder import SpeechDecoderModel
 from larry.voice.model.vocoder import LarryVocoder
-from tests.unit.multimodal.test_multimodal_trainer import ALL_TASKS, _trainer
-from tests.unit.voice.model.test_speech_decoder import tiny_config
-from tests.unit.voice.model.test_vocoder import TINY
+from tests.helpers.multimodal_builders import ALL_TASKS, tiny_trainer
+from tests.helpers.voice import TINY_VOCODER, tiny_speech_decoder_config
 
 TASK_METRICS = {
     "text_only": {"eos_rate", "new_tokens", "repeated_4gram", "reference_prefix_match", "distinct_2"},
@@ -34,6 +33,16 @@ TASK_METRICS = {
         "channel_mean_error", "channel_std_ratio_error", "relative_mse", "seed_diversity", "round_trip_f1",
     },
 }
+
+
+def _vocalizing_config(tmp_path: Path) -> MultimodalVizConfig:
+    torch.manual_seed(0)
+    SpeechDecoderModel(tiny_speech_decoder_config()).save_pretrained(tmp_path / "decoder")
+    LarryVocoder(TINY_VOCODER).save_pretrained(tmp_path / "vocoder")
+    return MultimodalVizConfig(
+        examples_per_source=1, vocoder_steps=2,
+        speech_decoder_model_path=str(tmp_path / "decoder"), vocoder_model_path=str(tmp_path / "vocoder"),
+    )
 
 
 def test_token_f1_counts_shared_words_case_and_punctuation_free() -> None:
@@ -60,7 +69,7 @@ def test_latent_previews_are_rgb_images_in_unit_range() -> None:
 def test_each_task_in_the_eval_mixture_gets_its_callback_and_logs_its_metrics(
         collator: PretrainingMultimodalCollator, tmp_path: Path,
 ) -> None:
-    trainer = _trainer(collator, tmp_path, ALL_TASKS)
+    trainer = tiny_trainer(collator, tmp_path, ALL_TASKS)
     callbacks = MultimodalVizCallbacks(trainer, 1, MultimodalVizConfig(examples_per_source=1, max_new_tokens=6))
 
     callbacks.viz(1)
@@ -74,7 +83,7 @@ def test_each_task_in_the_eval_mixture_gets_its_callback_and_logs_its_metrics(
 
 
 def test_only_tasks_with_eval_sources_are_visualized(collator: PretrainingMultimodalCollator, tmp_path: Path) -> None:
-    trainer = _trainer(collator, tmp_path, ["text_voice", "text_only"])
+    trainer = tiny_trainer(collator, tmp_path, ["text_voice", "text_only"])
 
     callbacks = MultimodalVizCallbacks(trainer, 1, MultimodalVizConfig())
 
@@ -84,7 +93,7 @@ def test_only_tasks_with_eval_sources_are_visualized(collator: PretrainingMultim
 def test_text_continuation_shows_prompt_generation_and_reference(
         collator: PretrainingMultimodalCollator, tmp_path: Path,
 ) -> None:
-    trainer = _trainer(collator, tmp_path, ["text_only"])
+    trainer = tiny_trainer(collator, tmp_path, ["text_only"])
 
     TextContinuationVizCallback(trainer, 1, MultimodalVizConfig(examples_per_source=2, max_new_tokens=4)).viz(1)
 
@@ -97,14 +106,8 @@ def test_text_continuation_shows_prompt_generation_and_reference(
 def test_voice_synthesis_is_heard_back_and_vocalized_when_decoders_are_configured(
         collator: PretrainingMultimodalCollator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    torch.manual_seed(0)
-    SpeechDecoderModel(tiny_config()).save_pretrained(tmp_path / "decoder")
-    LarryVocoder(TINY).save_pretrained(tmp_path / "vocoder")
-    trainer = _trainer(collator, tmp_path, ["text_voice", "voice_text"])
-    config = MultimodalVizConfig(
-        examples_per_source=1, vocoder_steps=2,
-        speech_decoder_model_path=str(tmp_path / "decoder"), vocoder_model_path=str(tmp_path / "vocoder"),
-    )
+    config = _vocalizing_config(tmp_path)
+    trainer = tiny_trainer(collator, tmp_path, ["text_voice", "voice_text"])
     callback = VoiceSynthesisVizCallback(trainer, 1, config, UnitVocalizer(config, torch.device("cpu")))
     # always emit a couple of units and then <eov>, so there is something to vocalize and hear back
     eov = callback.trainer.accelerator.unwrap_model(trainer.model).config.voice_coda_config.vocab_size - 1
@@ -130,14 +133,8 @@ def test_voice_synthesis_is_heard_back_and_vocalized_when_decoders_are_configure
 def test_voice_callbacks_share_one_vocalizer_that_loads_on_first_use(
         collator: PretrainingMultimodalCollator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    torch.manual_seed(0)
-    SpeechDecoderModel(tiny_config()).save_pretrained(tmp_path / "decoder")
-    LarryVocoder(TINY).save_pretrained(tmp_path / "vocoder")
-    trainer = _trainer(collator, tmp_path, ["text_voice", "voice_text"])
-    config = MultimodalVizConfig(
-        examples_per_source=1, vocoder_steps=2,
-        speech_decoder_model_path=str(tmp_path / "decoder"), vocoder_model_path=str(tmp_path / "vocoder"),
-    )
+    config = _vocalizing_config(tmp_path)
+    trainer = tiny_trainer(collator, tmp_path, ["text_voice", "voice_text"])
     loads: list[str] = []
     for cls in (SpeechDecoderModel, LarryVocoder):
         load = cls.from_pretrained
@@ -156,11 +153,11 @@ def test_voice_callbacks_share_one_vocalizer_that_loads_on_first_use(
 
     assert sorted(loads) == sorted([str(tmp_path / "decoder"), str(tmp_path / "vocoder")])
     assert vocalization.waveform.dim() == 1 and vocalization.mels.dim() == 2
-    assert vocalization.frame_seconds == TINY.hop_length / TINY.sample_rate
+    assert vocalization.frame_seconds == TINY_VOCODER.hop_length / TINY_VOCODER.sample_rate
 
 
 def test_image_synthesis_samples_differ_by_seed(collator: PretrainingMultimodalCollator, tmp_path: Path) -> None:
-    trainer = _trainer(collator, tmp_path, ["text_image"])
+    trainer = tiny_trainer(collator, tmp_path, ["text_image"])
 
     ImageSynthesisVizCallback(trainer, 1, MultimodalVizConfig(examples_per_source=1, image_steps=2)).viz(1)
 

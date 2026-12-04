@@ -4,7 +4,6 @@ import pytest
 import torch
 from datasets import Dataset
 
-from larry.voice.config.data.voice_data_configs import SpeechSourceConfig
 from larry.voice.config.evaluation.evaluation_configs import IntelligibilityConfig, PretrainedVocoderConfig
 from larry.voice.config.evaluation.recognizer_configs import (
     LarrySpeechEncoderRecognizerConfig,
@@ -16,35 +15,13 @@ from larry.voice.data.dataloading.voice_dataloading import WaveformCollator
 from larry.voice.evaluation.intelligibility import IntelligibilityScorer
 from larry.voice.training.intelligibility_probe import IntelligibilityProbe
 from larry.voice.utils import unpad
-from tests.helpers.audio import wav
-from tests.unit.voice.evaluation.test_speech_recognition import EchoRecognizer, EchoRecognizerConfig
-
-
-def echo_probe(
-        dataset: IndexedSpeechDataset, names: list[str], collate_fn: Any, per_source: int = 2,
-) -> IntelligibilityProbe:
-    return IntelligibilityProbe(
-        [EchoRecognizer(EchoRecognizerConfig(), torch.device("cpu"))],
-        IntelligibilityScorer(str.lower),
-        dataset,
-        names,
-        collate_fn,
-        IntelligibilityConfig(clips_per_source=per_source, batch_size=2),
-    )
+from tests.helpers.voice import clip_columns, source_configs
+from tests.helpers.voice_training import echo_probe
 
 
 def _dataset() -> IndexedSpeechDataset:
-    configs = [SpeechSourceConfig(name="a", index_path="a"), SpeechSourceConfig(name="b", index_path="b")]
-    sources = []
-    for name, seconds in (("a", [0.5, 0.25]), ("b", [0.375])):
-        lengths = [int(s * 16_000) for s in seconds]
-        sources.append(Dataset.from_dict({
-            "id": [f"{name}{i}" for i in range(len(seconds))],
-            "audio": [{"bytes": wav(s, 16_000), "path": None} for s in seconds],
-            "duration_s": seconds,
-            "text_normalized": [f"LEN {n}" for n in lengths],
-        }))
-    return IndexedSpeechDataset(configs, sources, [None, None], 16_000)
+    sources = [Dataset.from_dict(clip_columns(name, seconds)) for name, seconds in (("a", [0.5, 0.25]), ("b", [0.375]))]
+    return IndexedSpeechDataset(source_configs(), sources, [None, None], 16_000)
 
 
 def test_the_scorer_reports_every_clip_set_and_its_gap_to_the_baseline_per_group() -> None:

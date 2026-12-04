@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 import torch
 from torch import nn
@@ -16,7 +14,7 @@ from larry.common.model.adversarial import (
 )
 from larry.common.model.compile import ModelCompiler
 from larry.common.training.trainers import LarryTrainer
-from tests.helpers.common import uninitialized
+from tests.helpers.common import uninitialized, with_config
 
 
 class LinearDiscriminator(Discriminator):
@@ -145,7 +143,7 @@ def _trainer(**config: object) -> LarryTrainer:
         "optimizer_config": {}, "muon_first_layer_names": [], "muon_last_layer_names": [],
         "discriminator_lr": None, "discriminator_betas": None, "discriminator_weight_decay": None,
     }
-    return uninitialized(Trainer, _config=SimpleNamespace(**(defaults | config)))
+    return with_config(Trainer, **(defaults | config))
 
 
 def test_discriminators_get_their_own_adamw_and_leave_the_generator_split_alone() -> None:

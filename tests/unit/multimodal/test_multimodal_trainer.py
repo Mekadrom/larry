@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -9,75 +8,27 @@ from datasets import Dataset
 
 from larry.common.config.training.definition import TrainingDefinition, TrainingRunConfig
 from larry.common.config.training.training_config import TrainingRunState
-from larry.multimodal.config.data.data_configs import MultimodalMixtureConfig, MultimodalSourceConfig
-from larry.multimodal.config.training.trainer_configs import LarryMultimodalTrainerConfig
+from larry.multimodal.config.data.data_configs import MultimodalSourceConfig
 from larry.multimodal.data.dataloading.dataloading import PretrainingMultimodalCollator
 from larry.multimodal.model.multimodal_model import PROCESSOR_DIR, LarryMultimodalModel
 from larry.multimodal.processor.processor import LarryMultimodalProcessor
 from larry.multimodal.training.trainers import EXPORT_DIR, LarryMultimodalTrainer
-from tests.helpers.common import provenance, reset_accelerate_state, spawn_launcher, uninitialized
-from tests.helpers.metrics import RecordingMetrics
-from tests.unit.multimodal.test_indexed_multimodal_dataset import source_configs, write_sources
-from tests.unit.multimodal.test_multimodal_generation import _image, _vocab, _voice
-from tests.unit.multimodal.test_multimodal_model import _config
-
-
-def _trainer_config(
-        collator: PretrainingMultimodalCollator,
-        root: Path,
-        tasks: list[str],
-        max_batch_tokens: int = 48,
-        written: bool = False,
-        **overrides: Any,
-) -> Any:
-    # spawned ranks share data the parent already wrote; rewriting it would race the other rank's reads
-    sources = source_configs(root / "data", tasks) if written else write_sources(root / "data", tasks)
-    return LarryMultimodalTrainerConfig(**{
-        "mixture_config": MultimodalMixtureConfig(
-            train_sources=sources, eval_sources=sources, pool_size=16, max_batch_tokens=max_batch_tokens
-        ),
-        "processor_model_path": collator.config.processor_model_path,
-        "text_vocab_size": collator.processor.text_tokenizer.vocab_size(),
-        "image_latent_channels": 3,
-        "max_steps": 3,
-        "train_batch_size": 2,
-        "eval_batch_size": 2,
-        "num_dataloader_workers": 0,
-        "mixed_precision": "no",
-        "logging_steps": 1,
-        "save_steps": 3,
-        "seed": 3,
-        **overrides,
-    })
-
-
-def _modes(tasks: list[str]) -> list[str]:
-    return sorted({"text"} | {mode for task in tasks for mode in ("voice", "image") if mode in task})
-
-
-def _template(collator: PretrainingMultimodalCollator, tasks: list[str]) -> Any:
-    return _config(_vocab(collator), include_tasks=tasks, include_modes=_modes(tasks), **_voice(1), **_image())
-
-
-def _trainer(
-        collator: PretrainingMultimodalCollator, tmp_path: Path, tasks: list[str], **overrides: Any,
-) -> LarryMultimodalTrainer:
-    reset_accelerate_state()
-    config = _trainer_config(collator, tmp_path, tasks, **overrides)
-    model_config = LarryMultimodalTrainer.prepare_model_config(_template(collator, tasks), config)
-    torch.manual_seed(0)
-    model = LarryMultimodalModel(model_config)
-    return LarryMultimodalTrainer(provenance(), model, config, RecordingMetrics(str(tmp_path / "run")))
-
-
-ALL_TASKS = ["voice_text", "text_voice", "text_image", "image_text", "text_only"]
+from tests.helpers.common import reset_accelerate_state, spawn_launcher, uninitialized
+from tests.helpers.multimodal_builders import (
+    ALL_TASKS,
+    pretraining_collator,
+    template,
+    tiny_trainer,
+    trainer_config,
+    write_sources,
+)
 
 
 @pytest.mark.parametrize("optimizer_name", ["adamw", "muon"])
 def test_a_mixed_task_run_trains_every_head_and_exports_a_loadable_model(
         collator: PretrainingMultimodalCollator, tmp_path: Path, optimizer_name: str,
 ) -> None:
-    trainer = _trainer(collator, tmp_path, ALL_TASKS, optimizer_name=optimizer_name, eval_steps=3, lr=1e-3)
+    trainer = tiny_trainer(collator, tmp_path, ALL_TASKS, optimizer_name=optimizer_name, eval_steps=3, lr=1e-3)
     before = {name: p.detach().clone() for name, p in trainer.model.named_parameters()}
 
     trainer.run()
@@ -98,7 +49,7 @@ def test_a_mixed_task_run_trains_every_head_and_exports_a_loadable_model(
 def test_muon_leaves_embeddings_and_the_velocity_output_to_adamw(
         collator: PretrainingMultimodalCollator, tmp_path: Path,
 ) -> None:
-    trainer = _trainer(collator, tmp_path, ALL_TASKS, optimizer_name="muon")
+    trainer = tiny_trainer(collator, tmp_path, ALL_TASKS, optimizer_name="muon")
 
     muon, adamw = trainer.optimizers
     model = trainer.accelerator.unwrap_model(trainer.model)
@@ -118,7 +69,7 @@ def test_muon_leaves_embeddings_and_the_velocity_output_to_adamw(
 def test_the_trainer_builds_only_the_modules_its_tasks_use(
         collator: PretrainingMultimodalCollator, tmp_path: Path, tasks: list[str], absent: set[str],
 ) -> None:
-    trainer = _trainer(collator, tmp_path, tasks)
+    trainer = tiny_trainer(collator, tmp_path, tasks)
 
     model = trainer.accelerator.unwrap_model(trainer.model)
     assert all(getattr(model, name) is None for name in absent)
@@ -129,13 +80,13 @@ def test_the_trainer_builds_only_the_modules_its_tasks_use(
 def test_every_task_needs_a_train_source_and_sources_must_be_configured_tasks(
         collator: PretrainingMultimodalCollator, tmp_path: Path,
 ) -> None:
-    template = _template(collator, ["voice_text", "text_voice"])
+    model_config = template(collator, ["voice_text", "text_voice"])
 
     with pytest.raises(ValueError, match="without a train source"):
-        LarryMultimodalTrainer.prepare_model_config(template, _trainer_config(collator, tmp_path, ["voice_text"]))
+        LarryMultimodalTrainer.prepare_model_config(model_config, trainer_config(collator, tmp_path, ["voice_text"]))
     with pytest.raises(ValueError, match="outside include_tasks"):
         LarryMultimodalTrainer.prepare_model_config(
-            template, _trainer_config(collator, tmp_path, ["voice_text", "text_voice", "text_only"])
+            model_config, trainer_config(collator, tmp_path, ["voice_text", "text_voice", "text_only"])
         )
 
 
@@ -143,9 +94,9 @@ def test_the_voice_vocab_comes_from_the_speech_encoders_config(
         collator: PretrainingMultimodalCollator, tmp_path: Path,
 ) -> None:
     (tmp_path / "config.json").write_text(json.dumps({"fsq_levels": [5, 5]}))
-    config = _trainer_config(collator, tmp_path, ["text_voice"], speech_encoder_model_path=str(tmp_path))
+    config = trainer_config(collator, tmp_path, ["text_voice"], speech_encoder_model_path=str(tmp_path))
 
-    built = LarryMultimodalTrainer.prepare_model_config(_template(collator, ["text_voice"]), config)
+    built = LarryMultimodalTrainer.prepare_model_config(template(collator, ["text_voice"]), config)
 
     assert (built.voice_prelude_config.vocab_size, built.voice_coda_config.vocab_size) == (25, 26)
 
@@ -156,8 +107,8 @@ def test_the_run_state_builds_the_model_from_the_trainers_derived_config(
     reset_accelerate_state()
     definition = TrainingDefinition(
         training=TrainingRunConfig(metrics_backend="tensorboard"),
-        trainer=_trainer_config(collator, tmp_path, ["voice_text"]),
-        model=_template(collator, ["voice_text"]),
+        trainer=trainer_config(collator, tmp_path, ["voice_text"]),
+        model=template(collator, ["voice_text"]),
     )
 
     state = TrainingRunState(definition, tmp_path / "run")
@@ -168,12 +119,9 @@ def test_the_run_state_builds_the_model_from_the_trainers_derived_config(
 
 
 def _train_on_two_processes(processor_model_path: str, log_dir: str) -> None:
-    from larry.multimodal.config.data.dataloading.dataloading_configs import PretrainingMultimodalCollatorConfig
-
-    config = PretrainingMultimodalCollatorConfig(processor_model_path=processor_model_path)
-    collator = PretrainingMultimodalCollator(config)
+    collator = pretraining_collator(processor_model_path)
     # a budget of about one row per batch, so some ranks' batches have no voice
-    trainer = _trainer(
+    trainer = tiny_trainer(
         collator, Path(log_dir), ["text_voice", "text_only"], max_steps=4, max_batch_tokens=12, written=True
     )
     trainer.run()
@@ -191,7 +139,7 @@ def test_ranks_whose_batches_skip_a_modality_still_train_together(
 def test_eval_logs_the_loss_and_each_head_per_source_and_per_task(
         collator: PretrainingMultimodalCollator, tmp_path: Path,
 ) -> None:
-    trainer = _trainer(collator, tmp_path, ALL_TASKS)
+    trainer = tiny_trainer(collator, tmp_path, ALL_TASKS)
 
     overall = trainer.evaluate()
 
@@ -211,7 +159,7 @@ def test_eval_logs_the_loss_and_each_head_per_source_and_per_task(
 
 
 def test_eval_flow_noise_is_fixed_across_evals(collator: PretrainingMultimodalCollator, tmp_path: Path) -> None:
-    trainer = _trainer(collator, tmp_path, ["text_image"])
+    trainer = tiny_trainer(collator, tmp_path, ["text_image"])
 
     first = float(trainer.evaluate())
     first_image = trainer.metrics.scalars["eval/image"]
@@ -224,7 +172,7 @@ def test_eval_flow_noise_is_fixed_across_evals(collator: PretrainingMultimodalCo
 
 
 def test_training_logs_each_head_beside_the_total(collator: PretrainingMultimodalCollator, tmp_path: Path) -> None:
-    trainer = _trainer(collator, tmp_path, ALL_TASKS, max_steps=1)
+    trainer = tiny_trainer(collator, tmp_path, ALL_TASKS, max_steps=1)
 
     trainer.run()
 

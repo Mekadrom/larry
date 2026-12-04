@@ -2,11 +2,8 @@ import torch
 
 from larry.common.config.criteria.criterion_configs import CriterionConfig
 from larry.common.criteria.flow_matching import ConditionalFlowMatchingCriterion
-from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
 from larry.voice.data.dataloading.voice_dataloading import RandomCropCollator
-from larry.voice.model.vocoder import LarryVocoder
-
-TINY = LarryVocoderConfig(d_model=32, d_inner=64, n_layers=2)
+from tests.helpers.voice import TINY_VOCODER, tiny_vocoder
 
 
 def _batch() -> dict[str, torch.Tensor]:
@@ -16,8 +13,7 @@ def _batch() -> dict[str, torch.Tensor]:
 
 
 def test_a_training_step_gives_a_finite_loss_and_gradients() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY)
+    model = tiny_vocoder()
     batch = _batch()
     mels, mel_lengths = model.frontend(batch["waveforms"], batch["waveform_lengths"])
     spec = model.codec.encode(batch["waveforms"])
@@ -26,7 +22,7 @@ def test_a_training_step_gives_a_finite_loss_and_gradients() -> None:
     loss = ConditionalFlowMatchingCriterion(CriterionConfig())(output)
     loss.backward()
 
-    assert spec.shape == (3, TINY.stft_n_fft + 2, spec.shape[-1])
+    assert spec.shape == (3, TINY_VOCODER.stft_n_fft + 2, spec.shape[-1])
     assert spec.shape[-1] in (2 * mels.shape[-1] - 1, 2 * mels.shape[-1])
     assert output.logits.shape == output.targets.shape == spec.shape
     assert torch.isfinite(loss)
@@ -34,8 +30,7 @@ def test_a_training_step_gives_a_finite_loss_and_gradients() -> None:
 
 
 def test_padded_frames_do_not_contribute_to_the_loss() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY)
+    model = tiny_vocoder()
     batch = _batch()
     mels, mel_lengths = model.frontend(batch["waveforms"], batch["waveform_lengths"])
     output = model(model.codec.encode(batch["waveforms"]), mels, mel_lengths)
@@ -48,14 +43,13 @@ def test_padded_frames_do_not_contribute_to_the_loss() -> None:
 
 
 def test_generation_returns_trimmed_waveforms() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(TINY).eval()
+    model = tiny_vocoder().eval()
     batch = _batch()
     mels, mel_lengths = model.frontend(batch["waveforms"], batch["waveform_lengths"])
 
     out = model.generate(mels, mel_lengths, steps=2, generator=torch.Generator().manual_seed(0))
 
     assert out.waveforms.shape[0] == 3
-    assert out.waveform_lengths.tolist() == (mel_lengths * TINY.hop_length - TINY.stft_n_fft // 2).tolist()
+    assert out.waveform_lengths.tolist() == (mel_lengths * TINY_VOCODER.hop_length - TINY_VOCODER.stft_n_fft // 2).tolist()
     assert (out.waveform_lengths <= batch["waveform_lengths"]).all()
     assert torch.isfinite(out.waveforms).all()

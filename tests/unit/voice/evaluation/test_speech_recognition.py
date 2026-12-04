@@ -1,4 +1,3 @@
-import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +8,6 @@ from transformers import Wav2Vec2Config, Wav2Vec2CTCTokenizer, Wav2Vec2FeatureEx
 
 from larry.voice.config.evaluation.recognizer_configs import (
     LarrySpeechEncoderRecognizerConfig,
-    SpeechRecognizerConfig,
     Wav2Vec2RecognizerConfig,
 )
 from larry.voice.evaluation.speech_recognition import (
@@ -18,22 +16,7 @@ from larry.voice.evaluation.speech_recognition import (
     Wav2Vec2Recognizer,
 )
 from tests.helpers.voice import CharTokenizer
-
-
-@dataclasses.dataclass(kw_only=True)
-class EchoRecognizerConfig(SpeechRecognizerConfig):
-    name: str = "echo"
-    batch_size: int = 2
-
-
-class EchoRecognizer(SpeechRecognizer[EchoRecognizerConfig]):
-    def __init__(self, config: EchoRecognizerConfig, device: torch.device) -> None:
-        super().__init__(config, device)
-        self.batches: list[tuple[tuple[int, ...], list[int]]] = []
-
-    def transcribe_batch(self, waveforms: torch.Tensor, waveform_lengths: torch.Tensor) -> list[str]:
-        self.batches.append((tuple(waveforms.shape), waveform_lengths.tolist()))
-        return [f"LEN {n}" for n in waveform_lengths.tolist()]
+from tests.helpers.voice_training import EchoRecognizer, EchoRecognizerConfig
 
 
 def test_implementations_are_found_from_their_configs() -> None:

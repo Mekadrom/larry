@@ -2,10 +2,12 @@ import itertools
 import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import sentencepiece
 from accelerate.state import AcceleratorState
 from accelerate.utils import PrepareForLaunch, patch_environment
 from torch.multiprocessing import start_processes
@@ -35,6 +37,15 @@ def uninitialized[T](cls: type[T], **attributes: Any) -> T:
     instance = cls.__new__(cls)
     vars(instance).update(attributes)
     return instance
+
+
+def with_config[T](cls: type[T], **config: Any) -> T:
+    return uninitialized(cls, _config=SimpleNamespace(**config))
+
+
+def metadata_rows(provider: Any) -> list[dict[str, Any]]:
+    provider.load_secondary_data()
+    return pq.read_table(provider.metadata_path).to_pylist()
 
 
 def first[T](iterable: Iterable[T], n: int) -> list[T]:
@@ -70,3 +81,19 @@ def spawn_launcher(function: Callable[..., None], args: tuple[Any, ...] = (), nu
         gloo_socket_ifname="lo",
     ):
         start_processes(PrepareForLaunch(function, debug=True), args=args, nprocs=num_processes, start_method="spawn")
+
+
+def train_sentencepiece(root: Path, lines: list[str], vocab_size: int, **overrides: Any) -> str:
+    (root / "text.txt").write_text("\n".join(lines * 40))
+    sentencepiece.SentencePieceTrainer.train(
+        input=str(root / "text.txt"),
+        model_prefix=str(root / "sp"),
+        vocab_size=vocab_size,
+        character_coverage=1.0,
+        bos_id=-1,
+        eos_id=-1,
+        pad_id=-1,
+        minloglevel=2,
+        **overrides,
+    )
+    return str(root / "sp.model")

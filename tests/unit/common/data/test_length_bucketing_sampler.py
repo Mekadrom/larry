@@ -44,7 +44,7 @@ def test_the_sampler_mixes_sources_by_weight_and_resumes() -> None:
     source_ids = torch.tensor([0] * 50 + [1] * 50)
     sampler = FixedSizeWeightedBatchSampler(source_ids, [3.0, 1.0], batch_size=4, pool_size=400, seed=1)
 
-    batches = [batch for batch, _ in zip(sampler, range(100), strict=False)]
+    batches = first(sampler, 100)
     resumed = FixedSizeWeightedBatchSampler(source_ids, [3.0, 1.0], batch_size=4, pool_size=400, seed=1)
     resumed.start_at(40)
 
@@ -52,4 +52,4 @@ def test_the_sampler_mixes_sources_by_weight_and_resumes() -> None:
     assert all(len(batch) == 4 for batch in batches)
     assert float((rows < 50).float().mean()) == pytest.approx(0.75, abs=0.06)
     assert any(len({row < 50 for row in batch}) == 2 for batch in batches)
-    assert [batch for batch, _ in zip(resumed, range(10), strict=False)] == batches[40:50]
+    assert first(resumed, 10) == batches[40:50]

@@ -5,7 +5,7 @@ from larry.common.config.model.model_configs import AttentionModuleConfig
 from larry.common.model.attention import LarryAttention
 
 
-def _attention(n_query_groups: int, is_causal: bool) -> LarryAttention:
+def _attention(n_query_groups: int, is_causal: bool, **overrides: object) -> LarryAttention:
     torch.manual_seed(0)
     config = AttentionModuleConfig(
         d_model=64,
@@ -15,6 +15,7 @@ def _attention(n_query_groups: int, is_causal: bool) -> LarryAttention:
         attention_dropout_p=0.0,
         proj_dropout_p=0.0,
         is_causal=is_causal,
+        **overrides,
     )
     return LarryAttention(config).eval()
 
@@ -100,18 +101,7 @@ def test_the_cache_holds_one_head_per_query_group() -> None:
 
 
 def test_split_rope_cached_decode_offsets_the_global_positions() -> None:
-    torch.manual_seed(0)
-    config = AttentionModuleConfig(
-        d_model=64,
-        n_heads=8,
-        n_query_groups=2,
-        rotary_embedding_dim=8,
-        use_split_rope=True,
-        attention_dropout_p=0.0,
-        proj_dropout_p=0.0,
-        is_causal=True,
-    )
-    attention = LarryAttention(config).eval()
+    attention = _attention(n_query_groups=2, is_causal=True, use_split_rope=True)
     x = torch.randn(2, 5, 64)
     global_positions = torch.arange(5.0).expand(2, 5)
     position_ids = torch.stack([global_positions, global_positions * 0.5], dim=-1)

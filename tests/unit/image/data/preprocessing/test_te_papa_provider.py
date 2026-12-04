@@ -1,12 +1,12 @@
 from pathlib import Path
 from typing import Any
 
-import pyarrow.parquet as pq
 import pytest
-import requests
 
 from larry.image.config.preprocessing.image_dataset_configs import TePapaCachedDatasetConfig
 from larry.image.data.preprocessing.image_dataset_providers import TePapaCachedDatasetProvider
+from tests.helpers.common import metadata_rows
+from tests.helpers.image_providers import FakeResponse, FakeSession, api_provider
 
 API = "https://data.tepapa.govt.nz/collection"
 
@@ -30,61 +30,33 @@ def _object(object_id: int, *media: dict[str, Any], **extra: Any) -> dict[str, A
     }
 
 
-class Response:
-    def __init__(self, status: int, results: list[dict[str, Any]] | None = None, location: str | None = None) -> None:
-        self.status_code = status
-        self.headers = {"Location": location} if location else {}
-        self._results = results or []
-
-    def json(self) -> dict[str, Any]:
-        return {"results": self._results}
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            raise requests.HTTPError(f"{self.status_code} for url {API}?key=secret", response=self)  # type: ignore[arg-type]
+def _response(status: int, results: list[dict[str, Any]] | None = None, location: str | None = None) -> FakeResponse:
+    headers = {"Location": location} if location else {}
+    return FakeResponse({"results": results or []}, status, headers, url=f"{API}?key=secret")
 
 
-class Session:
-    def __init__(self, pages: list[Response]) -> None:
-        self.pages = pages
-        self.calls: list[tuple[str, str, dict[str, Any]]] = []
-        self.headers: dict[str, str] = {}
-
-    def post(self, url: str, **kwargs: Any) -> Response:
-        self.calls.append(("POST", url, kwargs))
-        return self.pages.pop(0)
-
-    def get(self, url: str, **kwargs: Any) -> Response:
-        self.calls.append(("GET", url, kwargs))
-        return self.pages.pop(0)
+def _provider(
+        tmp_path: Path, pages: list[FakeResponse], **overrides: Any,
+) -> tuple[TePapaCachedDatasetProvider, FakeSession]:
+    return api_provider(
+        TePapaCachedDatasetProvider, TePapaCachedDatasetConfig, tmp_path, pages, download_dir="", api_key=True,
+        **overrides,
+    )
 
 
-def _provider(tmp_path: Path, pages: list[Response], **overrides: Any) -> tuple[TePapaCachedDatasetProvider, Session]:
-    key = tmp_path / "key"
-    key.write_text("secret")
-    config = TePapaCachedDatasetConfig(**{
-        "download_extract_cache_dir": str(tmp_path), "cache_dir": str(tmp_path / "hf"), "api_key_env_var": None,
-        "api_key_file": str(key), "min_request_interval": 0.0, "retry_backoff": 0.0, **overrides,
-    })
-    provider = TePapaCachedDatasetProvider(config)
-    session = Session(pages)
-    provider.__dict__["session"] = session
-    return provider, session
-
-
-def _rows(provider: TePapaCachedDatasetProvider) -> list[dict[str, Any]]:
-    provider.load_secondary_data()
-    return pq.read_table(provider.metadata_path).to_pylist()
+def _scrolled(tmp_path: Path, *records: dict[str, Any], **overrides: Any) -> list[dict[str, Any]]:
+    provider, _ = _provider(tmp_path, [_response(303, list(records)), _response(204)], **overrides)
+    return metadata_rows(provider)
 
 
 def test_the_scroll_is_followed_until_it_runs_out(tmp_path: Path) -> None:
     provider, session = _provider(tmp_path, [
-        Response(303, [_object(1, _media(10))], "/scroll/abc?duration=5"),
-        Response(303, [_object(2, _media(20))], "/scroll/def?duration=5"),
-        Response(204),
+        _response(303, [_object(1, _media(10))], "/scroll/abc?duration=5"),
+        _response(303, [_object(2, _media(20))], "/scroll/def?duration=5"),
+        _response(204),
     ])
 
-    assert [r["id"] for r in _rows(provider)] == ["10", "20"]
+    assert [r["id"] for r in metadata_rows(provider)] == ["10", "20"]
     (method, url, first), *rest = session.calls
     assert (method, url) == ("POST", f"{API}/search/_scroll")
     assert first["allow_redirects"] is False and first["headers"]["x-api-key"] == "secret"
@@ -96,9 +68,7 @@ def test_only_downloadable_images_with_an_allowed_license_are_kept(tmp_path: Pat
     record = _object(
         1, _media(10), _media(11, "CC BY-NC-ND 4.0"), _media(12, "CC BY 4.0"), _media(13, allows=False),
     )
-    provider, _ = _provider(tmp_path, [Response(303, [record]), Response(204)])
-
-    rows = _rows(provider)
+    rows = _scrolled(tmp_path, record)
 
     assert [(r["id"], r["license"], r["license_raw"]) for r in rows] == [
         ("10", "PD", "No Known Copyright Restrictions"), ("12", "CC-BY", "CC BY 4.0"),
@@ -126,9 +96,7 @@ def test_taonga_maori_subjects_and_specimens_are_kept_but_excluded_from_generati
 ) -> None:
     if record["collection"] == "TaongaMāori":
         record["title"] = "Hei tiki"
-    provider, _ = _provider(tmp_path, [Response(303, [record, _object(9, _media(90))]), Response(204)])
-
-    rows = {r["id"]: r for r in _rows(provider)}
+    rows = {r["id"]: r for r in _scrolled(tmp_path, record, _object(9, _media(90)))}
 
     flagged, plain = rows[str(record["hasRepresentation"][0]["id"])], rows["90"]
     assert (flagged["generation_excluded"], flagged["generation_exclusion_reasons"]) == (True, reasons)
@@ -137,23 +105,19 @@ def test_taonga_maori_subjects_and_specimens_are_kept_but_excluded_from_generati
 
 def test_hard_excluded_collections_are_still_dropped(tmp_path: Path) -> None:
     record = _object(1, _media(10), collection="History")
-    provider, _ = _provider(
-        tmp_path, [Response(303, [record, _object(9, _media(90))]), Response(204)], excluded_collections=["History"],
-    )
+    rows = _scrolled(tmp_path, record, _object(9, _media(90)), excluded_collections=["History"])
 
-    assert [r["id"] for r in _rows(provider)] == ["90"]
+    assert [r["id"] for r in rows] == ["90"]
 
 
 def test_subject_terms_match_whole_words_only(tmp_path: Path) -> None:
     record = _object(1, _media(10), title="Papakura railway station, Waikanae")
-    provider, _ = _provider(tmp_path, [Response(303, [record]), Response(204)])
-
-    rows = _rows(provider)
+    rows = _scrolled(tmp_path, record)
     assert [(r["id"], r["generation_excluded"]) for r in rows] == [("10", False)]
 
 
 def test_a_failed_scroll_never_reports_the_key(tmp_path: Path) -> None:
-    provider, _ = _provider(tmp_path, [Response(403)] * 3, max_retries=1)
+    provider, _ = _provider(tmp_path, [_response(403)] * 3, max_retries=1)
 
     with pytest.raises(RuntimeError) as raised:
         provider.load_secondary_data()
@@ -164,13 +128,9 @@ def test_a_failed_scroll_never_reports_the_key(tmp_path: Path) -> None:
 
 def test_multi_page_objects_contribute_only_their_first_images(tmp_path: Path) -> None:
     diary = _object(1, *[_media(100 + i) for i in range(10)], _media(99, "CC BY-NC-ND 4.0"))
-    provider, _ = _provider(tmp_path, [Response(303, [diary]), Response(204)], max_images_per_object=3)
-
-    assert [r["id"] for r in _rows(provider)] == ["100", "101", "102"]
+    assert [r["id"] for r in _scrolled(tmp_path, diary, max_images_per_object=3)] == ["100", "101", "102"]
 
 
 def test_the_image_cap_can_be_lifted(tmp_path: Path) -> None:
     diary = _object(1, *[_media(100 + i) for i in range(6)])
-    provider, _ = _provider(tmp_path, [Response(303, [diary]), Response(204)], max_images_per_object=None)
-
-    assert len(_rows(provider)) == 6
+    assert len(_scrolled(tmp_path, diary, max_images_per_object=None)) == 6

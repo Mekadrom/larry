@@ -7,6 +7,8 @@ import pyarrow.parquet as pq
 
 from larry.image.config.preprocessing.image_dataset_configs import SmithsonianOpenAccessCachedDatasetConfig
 from larry.image.data.preprocessing.image_dataset_providers import SmithsonianOpenAccessCachedDatasetProvider, clean_text
+from tests.helpers.common import metadata_rows
+from tests.helpers.image_providers import cached_provider
 
 BUCKET = "https://smithsonian-open-access.s3-us-west-2.amazonaws.com"
 IDS = "https://ids.si.edu/ids/deliveryService"
@@ -65,10 +67,10 @@ FILES = {
 
 
 def _provider(tmp_path: Path, **overrides: Any) -> SmithsonianOpenAccessCachedDatasetProvider:
-    config = SmithsonianOpenAccessCachedDatasetConfig(**{
-        "download_extract_cache_dir": str(tmp_path), "cache_dir": str(tmp_path / "hf"), **overrides,
-    })
-    provider = SmithsonianOpenAccessCachedDatasetProvider(config)
+    provider = cached_provider(
+        SmithsonianOpenAccessCachedDatasetProvider, SmithsonianOpenAccessCachedDatasetConfig, tmp_path, **overrides,
+    )
+    config = provider.config
     root = tmp_path / config.metadata_prefix
     units = sorted({path.split("/")[0] for path in FILES})
     root.mkdir(parents=True)
@@ -82,13 +84,14 @@ def _provider(tmp_path: Path, **overrides: Any) -> SmithsonianOpenAccessCachedDa
     return provider
 
 
-def _rows(provider: SmithsonianOpenAccessCachedDatasetProvider) -> list[dict[str, Any]]:
-    provider.load_secondary_data()
-    return pq.read_table(provider.metadata_path).to_pylist()
+def _remerged_rows(provider: SmithsonianOpenAccessCachedDatasetProvider, **changes: Any) -> list[dict[str, Any]]:
+    metadata_rows(provider)
+    provider.metadata_path.unlink()
+    return metadata_rows(SmithsonianOpenAccessCachedDatasetProvider(dataclasses.replace(provider.config, **changes)))
 
 
 def test_only_cc0_images_are_kept_once_each(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path))
+    rows = metadata_rows(_provider(tmp_path))
 
     assert [r["id"] for r in rows] == ["NMAH-1", "NMAH-2", "ark:/65665/m3abc", "ark:/65665/m3def"]
     first = rows[0]
@@ -98,7 +101,7 @@ def test_only_cc0_images_are_kept_once_each(tmp_path: Path) -> None:
 
 
 def test_attribution_columns_are_filled(tmp_path: Path) -> None:
-    first = _rows(_provider(tmp_path))[0]
+    first = metadata_rows(_provider(tmp_path))[0]
 
     assert (first["license"], first["license_raw"]) == ("CC0", "CC0")
     assert first["creator"] == "maker: Jane Doe"
@@ -107,7 +110,7 @@ def test_attribution_columns_are_filled(tmp_path: Path) -> None:
 
 
 def test_large_images_are_requested_resized_and_small_ones_whole(tmp_path: Path) -> None:
-    rows = {r["id"]: r for r in _rows(_provider(tmp_path))}
+    rows = {r["id"]: r for r in metadata_rows(_provider(tmp_path))}
 
     assert rows["NMAH-1"]["image_url"] == f"{IDS}?id=NMAH-1&max=960"
     assert rows["NMAH-2"]["image_url"] == f"{IDS}?id=NMAH-2"
@@ -115,7 +118,7 @@ def test_large_images_are_requested_resized_and_small_ones_whole(tmp_path: Path)
 
 
 def test_missing_media_dimensions_fall_back_to_resources_then_to_resizing(tmp_path: Path) -> None:
-    rows = {r["id"]: r for r in _rows(_provider(tmp_path))}
+    rows = {r["id"]: r for r in metadata_rows(_provider(tmp_path))}
 
     assert (rows["ark:/65665/m3abc"]["width"], rows["ark:/65665/m3abc"]["height"]) == (3200, 2132)
     assert rows["ark:/65665/m3def"]["width"] is None
@@ -123,49 +126,44 @@ def test_missing_media_dimensions_fall_back_to_resources_then_to_resizing(tmp_pa
 
 
 def test_units_can_be_selected_and_excluded(tmp_path: Path) -> None:
-    assert {r["unit_code"] for r in _rows(_provider(tmp_path / "a", units=["nmah"]))} == {"NMAH"}
-    assert {r["unit_code"] for r in _rows(_provider(tmp_path / "b", excluded_units=["nmah"]))} == {"NMNHBOTANY"}
+    assert {r["unit_code"] for r in metadata_rows(_provider(tmp_path / "a", units=["nmah"]))} == {"NMAH"}
+    assert {r["unit_code"] for r in metadata_rows(_provider(tmp_path / "b", excluded_units=["nmah"]))} == {"NMNHBOTANY"}
 
 
 def test_raw_metadata_is_dropped_after_filtering_and_shards_resume(tmp_path: Path) -> None:
     provider = _provider(tmp_path)
-    rows = _rows(provider)
+    rows = metadata_rows(provider)
     raw = tmp_path / provider.config.metadata_prefix / "nmah/00.txt"
 
     assert not raw.exists()
     provider.metadata_path.unlink()
-    assert _rows(provider) == rows
+    assert metadata_rows(provider) == rows
 
 
 def test_raw_metadata_can_be_kept(tmp_path: Path) -> None:
     provider = _provider(tmp_path, keep_raw_metadata=True)
-    _rows(provider)
+    metadata_rows(provider)
 
     assert (tmp_path / provider.config.metadata_prefix / "nmah/00.txt").exists()
 
 
 def test_unit_filters_keep_only_matching_rows_of_that_unit(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path, unit_filters={"nmah": "record_media_count > 1"}))
+    rows = metadata_rows(_provider(tmp_path, unit_filters={"nmah": "record_media_count > 1"}))
 
     assert [r["id"] for r in rows] == ["NMAH-1", "NMAH-2", "ark:/65665/m3abc", "ark:/65665/m3def"]
     assert rows[0]["license"] == "CC0" and rows[0]["object_types"] == ["fire mark"]
 
 
 def test_unit_filters_can_match_on_any_column(tmp_path: Path) -> None:
-    rows = _rows(_provider(tmp_path, unit_filters={"nmnhbotany": "width IS NOT NULL"}))
+    rows = metadata_rows(_provider(tmp_path, unit_filters={"nmnhbotany": "width IS NOT NULL"}))
 
     assert [r["id"] for r in rows] == ["NMAH-1", "NMAH-2", "ark:/65665/m3abc"]
 
 
 def test_changing_filters_only_needs_a_new_merge(tmp_path: Path) -> None:
-    provider = _provider(tmp_path)
-    _rows(provider)
-    provider.metadata_path.unlink()
-    filtered = SmithsonianOpenAccessCachedDatasetProvider(dataclasses.replace(
-        provider.config, unit_filters={"nmnhbotany": "false"},
-    ))
+    rows = _remerged_rows(_provider(tmp_path), unit_filters={"nmnhbotany": "false"})
 
-    assert {r["unit_code"] for r in _rows(filtered)} == {"NMAH"}
+    assert {r["unit_code"] for r in rows} == {"NMAH"}
 
 
 def test_text_is_cleaned_of_markup_and_gathered_from_every_label(tmp_path: Path) -> None:
@@ -184,18 +182,13 @@ def test_text_is_cleaned_of_markup_and_gathered_from_every_label(tmp_path: Path)
 
 
 def test_descriptions_are_rebuilt_from_stored_text_when_merging(tmp_path: Path) -> None:
-    provider = _provider(tmp_path, description_labels=["Summary"])
-    _rows(provider)
-    provider.metadata_path.unlink()
-    relabeled = SmithsonianOpenAccessCachedDatasetProvider(dataclasses.replace(
-        provider.config, description_labels=["Description"],
-    ))
+    rows = _remerged_rows(_provider(tmp_path, description_labels=["Summary"]), description_labels=["Description"])
 
-    assert _rows(relabeled)[0]["description"] == "About nmah_1"
+    assert rows[0]["description"] == "About nmah_1"
 
 
 def test_every_freetext_entry_is_kept_as_a_cleaned_labelled_text(tmp_path: Path) -> None:
-    first = _rows(_provider(tmp_path))[0]
+    first = metadata_rows(_provider(tmp_path))[0]
 
     assert first["texts"] == [
         {"field": "notes", "label": "Description", "content": "About nmah_1"},
@@ -207,16 +200,16 @@ def test_every_freetext_entry_is_kept_as_a_cleaned_labelled_text(tmp_path: Path)
 
 def test_shards_written_before_a_column_existed_still_merge(tmp_path: Path) -> None:
     provider = _provider(tmp_path)
-    _rows(provider)
+    metadata_rows(provider)
     provider.metadata_path.unlink()
     for shard in (tmp_path / "shards").rglob("*.parquet"):
         pq.write_table(pq.read_table(shard).drop_columns(["texts"]), shard)
 
-    assert _rows(provider)[0]["texts"][0]["content"] == "About nmah_1"
+    assert metadata_rows(provider)[0]["texts"][0]["content"] == "About nmah_1"
 
 
 def test_natural_history_units_are_kept_but_excluded_from_generation(tmp_path: Path) -> None:
-    rows = {r["id"]: r for r in _rows(_provider(tmp_path))}
+    rows = {r["id"]: r for r in metadata_rows(_provider(tmp_path))}
 
     botany, history = rows["ark:/65665/m3abc"], rows["NMAH-1"]
     assert (botany["generation_excluded"], botany["generation_exclusion_reasons"]) == (True, ["specimen"])
@@ -225,7 +218,7 @@ def test_natural_history_units_are_kept_but_excluded_from_generation(tmp_path: P
 
 def test_two_configs_can_share_shards_and_split_units(tmp_path: Path) -> None:
     main = _provider(tmp_path / "main", excluded_units=["nmnhbotany"])
-    main_rows = _rows(main)
+    main_rows = metadata_rows(main)
     herbarium = SmithsonianOpenAccessCachedDatasetProvider(dataclasses.replace(
         main.config, download_extract_cache_dir=str(tmp_path / "herbarium"), shards_dir=str(main.shard_dir),
         excluded_units=[], units=["nmnhbotany"],
@@ -236,7 +229,7 @@ def test_two_configs_can_share_shards_and_split_units(tmp_path: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
 
-    herbarium_rows = _rows(herbarium)
+    herbarium_rows = metadata_rows(herbarium)
 
     assert {r["unit_code"] for r in main_rows} == {"NMAH"}
     assert {r["unit_code"] for r in herbarium_rows} == {"NMNHBOTANY"}

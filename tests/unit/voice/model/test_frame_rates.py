@@ -1,17 +1,26 @@
 import pytest
 import torch
 
-from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
-from larry.voice.model.vocoder import LarryVocoder
-from tests.helpers.voice import LETTERS, tiny_speech_encoder, tiny_speech_encoder_config
-from tests.unit.voice.model.test_speech_decoder import _model as tiny_decoder
+from larry.voice.model.speech_encoder import SpeechEncoderModel
+from larry.voice.model.voice_models import SpeechEncoderModelOutput
+from tests.helpers.voice import (
+    LETTERS,
+    tiny_speech_decoder,
+    tiny_speech_encoder,
+    tiny_speech_encoder_config,
+    tiny_vocoder,
+)
+
+
+def _two_seconds(model: SpeechEncoderModel) -> SpeechEncoderModelOutput:
+    with torch.no_grad():
+        return model(torch.randn(1, 32000) * 0.1, torch.tensor([32000]))
 
 
 def test_two_seconds_of_audio_become_twenty_five_units() -> None:
     model = tiny_speech_encoder(len(LETTERS)).eval()
 
-    with torch.no_grad():
-        output = model(torch.randn(1, 32000) * 0.1, torch.tensor([32000]))
+    output = _two_seconds(model)
 
     assert int(output.frame_lengths[0]) == 25
     assert output.unit_ids.shape[1] == output.logits.shape[1] >= 25
@@ -21,8 +30,7 @@ def test_two_seconds_of_audio_become_twenty_five_units() -> None:
 def test_ctc_upsampling_gives_more_ctc_frames_but_the_same_units() -> None:
     model = tiny_speech_encoder(len(LETTERS), ctc_upsample=2).eval()
 
-    with torch.no_grad():
-        output = model(torch.randn(1, 32000) * 0.1, torch.tensor([32000]))
+    output = _two_seconds(model)
 
     frames = output.unit_ids.shape[1]
     assert int(output.frame_lengths[0]) == 25
@@ -56,8 +64,7 @@ def test_merged_layers_use_the_shorter_fsmn_kernel() -> None:
 def test_frame_merge_of_one_keeps_the_conv_frame_rate() -> None:
     model = tiny_speech_encoder(len(LETTERS), frame_merge=1).eval()
 
-    with torch.no_grad():
-        output = model(torch.randn(1, 32000) * 0.1, torch.tensor([32000]))
+    output = _two_seconds(model)
 
     assert model.encoder1.merge is None
     assert int(output.frame_lengths[0]) == 50
@@ -70,14 +77,14 @@ def test_more_premerge_layers_than_encoder1_layers_is_rejected() -> None:
 
 def test_the_encoder_unit_rate_matches_the_decoders_mel_rate() -> None:
     encoder = tiny_speech_encoder_config(len(LETTERS))
-    decoder = tiny_decoder().config
+    decoder = tiny_speech_decoder().config
     encoder_frame = encoder.hop_length * 2 * 2 * encoder.frame_merge / encoder.sample_rate
 
     assert encoder_frame == decoder.hop_length * decoder.unit_upsample / decoder.sample_rate == 0.08
 
 
 def test_unit_conditioning_is_upsampled_to_mel_frames_and_ignores_padded_units() -> None:
-    decoder = tiny_decoder().eval()
+    decoder = tiny_speech_decoder().eval()
     unit_ids = torch.randint(0, 81, (2, 13), generator=torch.Generator().manual_seed(0))
     lengths = torch.tensor([13, 9])
     changed = unit_ids.clone()
@@ -92,8 +99,7 @@ def test_unit_conditioning_is_upsampled_to_mel_frames_and_ignores_padded_units()
 
 
 def test_the_vocoder_generates_its_stft_at_twice_the_mel_rate() -> None:
-    torch.manual_seed(0)
-    model = LarryVocoder(LarryVocoderConfig(d_model=32, d_inner=64, n_layers=2)).eval()
+    model = tiny_vocoder().eval()
     waveforms = torch.randn(2, 16_000) * 0.1
     mels, mel_lengths = model.frontend(waveforms, torch.tensor([16_000, 12_000]))
 
@@ -107,4 +113,4 @@ def test_the_vocoder_generates_its_stft_at_twice_the_mel_rate() -> None:
 
 def test_a_mel_hop_that_is_not_a_multiple_of_the_stft_hop_is_rejected() -> None:
     with pytest.raises(ValueError, match="stft_hop_length"):
-        LarryVocoder(LarryVocoderConfig(d_model=32, d_inner=64, n_layers=2, hop_length=240))
+        tiny_vocoder(hop_length=240)

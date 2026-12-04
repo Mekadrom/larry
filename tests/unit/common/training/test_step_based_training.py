@@ -11,8 +11,8 @@ from larry.common.config.config import RunRecord
 from larry.common.config.data.preprocessing.pipeline_config import Provenance
 from larry.common.training.trainers import MODEL_CONFIG_FILE, StepOutput
 from tests.helpers.common import reset_accelerate_state
-from tests.helpers.metrics import NullMetrics, RecordingMetrics
-from tests.unit.common.training.toy_training import ToyModel, ToyTrainer, toy_config, toy_trainer, train_toy
+from tests.helpers.metrics import RecordingMetrics
+from tests.unit.common.training.toy_training import ToyTrainer, quiet_toy_trainer, resume_toy, toy_trainer, train_toy
 
 
 class EvalRecordingToyTrainer(ToyTrainer):
@@ -43,12 +43,8 @@ def test_resumed_run_sees_the_same_batches_as_an_uninterrupted_one(
     uninterrupted = train_toy(tmp_path / "full", max_steps=9, gradient_accumulation=gradient_accumulation)
 
     train_toy(tmp_path / "part", max_steps=4, gradient_accumulation=gradient_accumulation)
-    reset_accelerate_state()
-    resumed = train_toy(
-        tmp_path / "rest",
-        resume_dir=str(tmp_path / "part" / "checkpoint-4"),
-        max_steps=9,
-        gradient_accumulation=gradient_accumulation,
+    resumed = resume_toy(
+        tmp_path / "part" / "checkpoint-4", tmp_path / "rest", max_steps=9, gradient_accumulation=gradient_accumulation
     )
 
     assert resumed.train_state.global_step == 9
@@ -75,14 +71,9 @@ def test_a_fresh_run_evaluates_before_training_and_after_every_eval_steps_comple
 
 def test_a_resumed_run_skips_the_baseline_evaluation(tmp_path: Path) -> None:
     train_toy(tmp_path / "part", max_steps=4, save_steps=4)
-    reset_accelerate_state()
 
-    resumed = train_toy(
-        tmp_path / "rest",
-        EvalRecordingToyTrainer,
-        resume_dir=str(tmp_path / "part" / "checkpoint-4"),
-        max_steps=9,
-        eval_steps=4,
+    resumed = resume_toy(
+        tmp_path / "part" / "checkpoint-4", tmp_path / "rest", EvalRecordingToyTrainer, max_steps=9, eval_steps=4
     )
 
     assert resumed.eval_steps_seen == [8]
@@ -141,9 +132,7 @@ class CountingIterable:
 
 @pytest.mark.parametrize("gradient_accumulation", [1, 2])
 def test_training_takes_no_batch_past_the_last_step(tmp_path: Path, gradient_accumulation: int) -> None:
-    trainer = toy_trainer(
-        ToyTrainer, NullMetrics(str(tmp_path)), max_steps=5, gradient_accumulation=gradient_accumulation
-    )
+    trainer = quiet_toy_trainer(tmp_path, max_steps=5, gradient_accumulation=gradient_accumulation)
     loader = CountingIterable(trainer.train_loader)
     trainer.train_loader = loader
 
@@ -153,21 +142,15 @@ def test_training_takes_no_batch_past_the_last_step(tmp_path: Path, gradient_acc
 
 
 def test_adamw_uses_the_configured_betas(tmp_path: Path) -> None:
-    trainer = toy_trainer(ToyTrainer, NullMetrics(str(tmp_path)), max_steps=1, adamw_betas=(0.8, 0.95))
+    trainer = quiet_toy_trainer(tmp_path, max_steps=1, adamw_betas=(0.8, 0.95))
 
     assert [group["betas"] for o in trainer.optimizers for group in o.param_groups] == [(0.8, 0.95)]
 
 
 def test_optimizer_config_reaches_the_configured_optimizer(tmp_path: Path) -> None:
-    adamw = toy_trainer(ToyTrainer, NullMetrics(str(tmp_path / "adamw")), max_steps=1, optimizer_config={"eps": 1e-5})
+    adamw = quiet_toy_trainer(tmp_path / "adamw", max_steps=1, optimizer_config={"eps": 1e-5})
     reset_accelerate_state()
-    muon = toy_trainer(
-        ToyTrainer,
-        NullMetrics(str(tmp_path / "muon")),
-        max_steps=1,
-        optimizer_name="muon",
-        optimizer_config={"momentum": 0.9},
-    )
+    muon = quiet_toy_trainer(tmp_path / "muon", max_steps=1, optimizer_name="muon", optimizer_config={"momentum": 0.9})
 
     assert [group["eps"] for group in adamw.optimizers[0].param_groups] == [1e-5]
     assert [group["momentum"] for group in muon.optimizers[0].param_groups] == [0.9]
@@ -182,21 +165,21 @@ class FrozenBiasToyTrainer(ToyTrainer):
 
 @pytest.mark.parametrize("optimizer_name", ["adamw", "muon"])
 def test_frozen_params_are_left_out_of_the_optimizers(tmp_path: Path, optimizer_name: str) -> None:
-    trainer = toy_trainer(FrozenBiasToyTrainer, NullMetrics(str(tmp_path)), max_steps=1, optimizer_name=optimizer_name)
+    trainer = quiet_toy_trainer(tmp_path, FrozenBiasToyTrainer, max_steps=1, optimizer_name=optimizer_name)
 
     optimized = [p for o in trainer.optimizers for group in o.param_groups for p in group["params"]]
     assert len(optimized) == 1
     assert all(p.requires_grad for p in optimized)
 
 
-def test_a_run_records_its_rendered_config_and_cli_in_the_run_dir_and_metrics(tmp_path: Path) -> None:
+def _recorded_run(tmp_path: Path) -> tuple[ToyTrainer, RecordingMetrics]:
     metrics = RecordingMetrics(str(tmp_path))
-    trainer = ToyTrainer(
-        Provenance(config={"trainer": {"type": "ToyTrainerConfig"}}, cli="training -f toy.yaml"),
-        ToyModel(),
-        toy_config(max_steps=1),
-        metrics,
-    )
+    run = Provenance(config={"trainer": {"type": "ToyTrainerConfig"}}, cli="training -f toy.yaml")
+    return toy_trainer(ToyTrainer, metrics, run=run, max_steps=1), metrics
+
+
+def test_a_run_records_its_rendered_config_and_cli_in_the_run_dir_and_metrics(tmp_path: Path) -> None:
+    trainer, metrics = _recorded_run(tmp_path)
 
     trainer.run()
 
@@ -209,15 +192,7 @@ def test_a_run_records_its_rendered_config_and_cli_in_the_run_dir_and_metrics(tm
 
 
 def test_a_run_writes_its_model_config_once_and_keeps_an_existing_one(tmp_path: Path) -> None:
-    def start() -> ToyTrainer:
-        return ToyTrainer(
-            Provenance(config={"trainer": {"type": "ToyTrainerConfig"}}, cli="training -f toy.yaml"),
-            ToyModel(),
-            toy_config(max_steps=1),
-            RecordingMetrics(str(tmp_path)),
-        )
-
-    trainer = start()
+    trainer, _ = _recorded_run(tmp_path)
 
     written = json.loads((tmp_path / MODEL_CONFIG_FILE).read_text())
     assert written == trainer.accelerator.unwrap_model(trainer.model).config.to_dict()
@@ -225,7 +200,7 @@ def test_a_run_writes_its_model_config_once_and_keeps_an_existing_one(tmp_path: 
     assert not any((tmp_path / name / MODEL_CONFIG_FILE).exists() for name in ("checkpoint-0", "checkpoint-1"))
 
     (tmp_path / MODEL_CONFIG_FILE).write_text('{"kept": true}')
-    start()
+    _recorded_run(tmp_path)
 
     assert json.loads((tmp_path / MODEL_CONFIG_FILE).read_text()) == {"kept": True}
 
@@ -264,9 +239,9 @@ def test_training_time_counts_steps_and_excludes_evaluation_and_saves(tmp_path: 
 def test_training_time_resumes_from_the_checkpoint_and_skips_the_pause(tmp_path: Path, fake_clock: list[float]) -> None:
     train_toy(tmp_path / "part", ClockedToyTrainer, max_steps=4, save_steps=4)
     fake_clock[0] += 5000.0
-    reset_accelerate_state()
 
-    resumed = train_toy(tmp_path / "rest", ClockedToyTrainer, resume_dir=str(tmp_path / "part" / "checkpoint-4"),
-                        max_steps=9, save_steps=4)
+    resumed = resume_toy(
+        tmp_path / "part" / "checkpoint-4", tmp_path / "rest", ClockedToyTrainer, max_steps=9, save_steps=4
+    )
 
     assert resumed.train_state.train_seconds == pytest.approx(9.0)

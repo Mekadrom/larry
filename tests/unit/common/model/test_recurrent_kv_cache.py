@@ -1,10 +1,11 @@
 import pytest
 import torch
 
-from larry.common.config.model.model_configs import LarryRecurrentTrunkConfig, LLMBlockModuleConfig
+from larry.common.config.model.model_configs import LLMBlockModuleConfig
 from larry.common.model.kv_cache import KVCache, RecurrentKVCache
 from larry.common.model.llm import LarrySimpleDecoderBlock
 from larry.common.model.recurrent import LarryRecurrentTrunk
+from tests.helpers.common_models import tiny_recurrent_trunk
 
 
 def _kv(length: int, fill: float) -> KVCache:
@@ -62,24 +63,7 @@ def test_reading_past_what_was_ever_cached_is_an_error() -> None:
 
 
 def _trunk(**overrides: object) -> LarryRecurrentTrunk:
-    torch.manual_seed(0)
-    config = LarryRecurrentTrunkConfig(**{
-        "d_model": 32,
-        "n_heads": 4,
-        "n_query_groups": 4,
-        "rotary_embedding_dim": 8,
-        "n_layers": 2,
-        "max_seq_len": 64,
-        "is_causal": True,
-        "attention_dropout_p": 0.0,
-        "proj_dropout_p": 0.0,
-        "mlp_dropout_p": 0.0,
-        "thought_state_init": "zero",
-        "latent_diff_exit_criteria_threshold": 0.0,
-        "mean_thinking_steps": 6,
-        **overrides,
-    })
-    return LarryRecurrentTrunk(config).eval()
+    return tiny_recurrent_trunk(**{"latent_diff_exit_criteria_threshold": 0.0, **overrides}).eval()
 
 
 def _decode(trunk: LarryRecurrentTrunk, x: torch.Tensor, prefill: int, **kwargs: object) -> torch.Tensor:

@@ -1,11 +1,10 @@
 from collections.abc import Iterator
-from types import SimpleNamespace
 
 import pytest
 import torch
 
 from larry.voice.training.voice_trainers import VocoderTrainer
-from tests.helpers.common import uninitialized
+from tests.helpers.common import with_config
 from tests.helpers.config_recipes import load_training
 
 
@@ -19,7 +18,7 @@ def restore_backends() -> Iterator[None]:
 
 def _configure(**settings: object) -> None:
     config = {"cudnn_benchmark": False, "cudnn_deterministic": True, "float32_matmul_precision": "highest", **settings}
-    uninitialized(VocoderTrainer, _config=SimpleNamespace(**config)).configure_backends()
+    with_config(VocoderTrainer, **config).configure_backends()
 
 
 def test_the_defaults_keep_deterministic_cudnn_and_full_fp32_matmuls() -> None:

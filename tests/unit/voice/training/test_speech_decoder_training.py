@@ -1,4 +1,3 @@
-import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -8,45 +7,22 @@ from datasets import Dataset
 
 from larry.voice.config.criterion.voice_criterion_configs import SpeechDecoderCriterionConfig
 from larry.voice.config.data.voice_data_configs import TTSSourceConfig
-from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
 from larry.voice.criteria.flow_matching import SpeechDecoderCriterion
 from larry.voice.data.dataloading.indexed_speech_dataset import IndexedTTSDataset
 from larry.voice.data.preprocessing.speaker_mapping import SpeakerMapping
 from larry.voice.evaluation.vocoding import MelVocoder
-from larry.voice.model.speech_decoder import SpeechDecoderModel
 from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.training.voice_trainers import SpeechDecoderTrainer
 from larry.voice.training.voice_viz_callbacks import SpeechDecoderVizCallback
-from tests.helpers.audio import wav
-from tests.helpers.common import uninitialized
-from tests.unit.voice.model.test_speech_decoder import tiny_config
-from tests.unit.voice.training.test_intelligibility_probe import echo_probe
-
-
-class RecordingMetrics:
-    def __init__(self) -> None:
-        self.figures: list[str] = []
-        self.scalars: dict[str, float] = {}
-        self.audio: dict[str, torch.Tensor] = {}
-
-    def add_audio(self, tag: str, waveform: torch.Tensor, step: int, **kwargs: Any) -> None:
-        self.audio[tag] = waveform
-
-    def add_figure(self, tag: str, figure: Any, step: int, **kwargs: Any) -> None:
-        self.figures.append(tag)
-
-    def add_scalar(self, tag: str, value: float, step: int, **kwargs: Any) -> None:
-        self.scalars[tag] = value
+from tests.helpers.voice import TINY_VOCODER, clip_columns, source_configs, tiny_speech_decoder
+from tests.helpers.voice_training import WaveformRecordingMetrics, echo_probe, eval_trainer
 
 
 def _source(name: str, seconds: list[float], with_f0: bool = False) -> Dataset:
     columns: dict[str, list[Any]] = {
-        "id": [f"{name}{i}" for i in range(len(seconds))],
-        "audio": [{"bytes": wav(s, 16_000, frequency=220 + 70 * i), "path": None} for i, s in enumerate(seconds)],
+        **clip_columns(name, seconds, frequency=220, frequency_step=70),
         "unit_ids": [[(i * 7 + k) % 81 for k in range(int(s * 25))] for i, s in enumerate(seconds)],
         "speaker_id": [f"s{i % 2}" for i in range(len(seconds))],
-        "duration_s": seconds,
-        "text_normalized": [f"LEN {int(s * 16_000)}" for s in seconds],
     }
     if with_f0:
         frames = [int(s * 16_000) // 320 + 1 for s in seconds]
@@ -55,35 +31,25 @@ def _source(name: str, seconds: list[float], with_f0: bool = False) -> Dataset:
     return Dataset.from_dict(columns)
 
 
-def _trainer(with_f0: bool = False) -> tuple[SpeechDecoderTrainer, RecordingMetrics]:
-    torch.manual_seed(0)
-    configs = [TTSSourceConfig(name="a", index_path="a"), TTSSourceConfig(name="b", index_path="b")]
+def _trainer(with_f0: bool = False) -> tuple[SpeechDecoderTrainer, WaveformRecordingMetrics]:
+    configs = source_configs(TTSSourceConfig)
     mapping = SpeakerMapping()
     for config in configs:
         for speaker in ("s0", "s1"):
             mapping.add_item(SpeakerMapping.key(config, speaker))
     sources = [_source("a", [1.2, 0.6], with_f0), _source("b", [0.9], with_f0)]
     dataset = IndexedTTSDataset(configs, sources, [None, None], 16_000, mapping)
-    metrics = RecordingMetrics()
-    model = SpeechDecoderModel(tiny_config(n_speakers=len(mapping.items)))
-    trainer = uninitialized(
+    model = tiny_speech_decoder(n_speakers=len(mapping.items))
+    return eval_trainer(
         SpeechDecoderTrainer,
-        _model=model,
-        _config=SimpleNamespace(mixture_config=SimpleNamespace(eval_sources=configs)),
+        model,
+        configs,
+        dataset,
         unwrapped_model=model,
         criterion=SpeechDecoderCriterion(SpeechDecoderCriterionConfig()),
-        metrics=metrics,
-        eval_loader=SimpleNamespace(dataset=dataset),
         train_state=SimpleNamespace(global_step=0),
         _pending_tokens=0,
-        accelerator=SimpleNamespace(
-            is_main_process=True,
-            device=torch.device("cpu"),
-            unwrap_model=lambda m: m,
-            autocast=contextlib.nullcontext,
-        ),
     )
-    return trainer, metrics
 
 
 def _eval_batch(trainer: SpeechDecoderTrainer) -> dict[str, torch.Tensor]:
@@ -162,10 +128,10 @@ def test_viz_renders_true_flat_and_no_f0_versions_when_the_data_has_f0() -> None
     assert all(torch.isfinite(torch.tensor(v)) for v in metrics.scalars.values())
 
 
-def _vocalized_callback(with_f0: bool) -> tuple[SpeechDecoderVizCallback, RecordingMetrics]:
+def _vocalized_callback(with_f0: bool) -> tuple[SpeechDecoderVizCallback, WaveformRecordingMetrics]:
     trainer, metrics = _trainer(with_f0=with_f0)
     torch.manual_seed(1)
-    vocoder = MelVocoder(LarryVocoder(LarryVocoderConfig(d_model=32, d_inner=64, n_layers=2)).eval(), steps=2)
+    vocoder = MelVocoder(LarryVocoder(TINY_VOCODER).eval(), steps=2)
     probe = echo_probe(trainer.eval_loader.dataset, ["a", "b"], trainer.make_collate_fn())
     callback = SpeechDecoderVizCallback(trainer, viz_steps=10, generation_steps=2, vocoder=vocoder, intelligibility=probe)
     return callback, metrics

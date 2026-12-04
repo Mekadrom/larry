@@ -34,6 +34,7 @@ class RecordingMetrics(NullMetrics):
         self.audio: list[tuple[str, int]] = []
         self.text: list[tuple[str, str, int]] = []
         self.figures: list[tuple[str, int]] = []
+        self.images: list[str] = []
 
     def add_scalar(self, tag: str, value: float, step: int, **kwargs: Any) -> None:
         self.scalars[tag] = value
@@ -46,3 +47,6 @@ class RecordingMetrics(NullMetrics):
 
     def add_figure(self, tag: str, figure: Any, step: int, **kwargs: Any) -> None:
         self.figures.append((tag, step))
+
+    def add_image(self, tag: str, *args: Any, **kwargs: Any) -> None:
+        self.images.append(tag)

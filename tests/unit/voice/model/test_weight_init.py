@@ -6,12 +6,9 @@ from torch import nn
 
 from larry.common.config.config import ConfigValues
 from larry.common.model.init import WeightInitializer
-from larry.voice.config.model.voice_model_configs import LarryVocoderConfig, SpeechEncoderModelConfig
-from larry.voice.model.speech_decoder import SpeechDecoderModel
-from larry.voice.model.vocoder import LarryVocoder
+from larry.voice.config.model.voice_model_configs import SpeechEncoderModelConfig
 from tests.helpers.config_recipes import CONFIG_ROOT
-from tests.helpers.voice import tiny_speech_encoder
-from tests.unit.voice.model.test_speech_decoder import tiny_config
+from tests.helpers.voice import tiny_speech_decoder, tiny_speech_encoder, tiny_vocoder
 
 
 def _wide(**overrides: object) -> dict[str, object]:
@@ -19,8 +16,7 @@ def _wide(**overrides: object) -> dict[str, object]:
 
 
 def test_vocoder_starts_as_the_identity_with_small_truncated_weights() -> None:
-    torch.manual_seed(0)
-    vocoder = LarryVocoder(LarryVocoderConfig(d_model=256, d_inner=512, n_layers=2))
+    vocoder = tiny_vocoder(d_model=256, d_inner=512)
 
     block = vocoder.backbone.blocks[0]
     assert not vocoder.backbone.out.weight.any() and not vocoder.backbone.out.bias.any()
@@ -31,8 +27,7 @@ def test_vocoder_starts_as_the_identity_with_small_truncated_weights() -> None:
 
 
 def test_speech_decoder_uses_dit_style_init() -> None:
-    torch.manual_seed(0)
-    decoder = SpeechDecoderModel(tiny_config(**_wide()))
+    decoder = tiny_speech_decoder(**_wide())
 
     embed = decoder.backbone.embed
     fan_in, fan_out = embed.weight.shape[1] * embed.weight.shape[2], embed.weight.shape[0] * embed.weight.shape[2]

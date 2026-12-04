@@ -1,5 +1,6 @@
 import argparse
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -14,48 +15,52 @@ def _write(path: Path, data: dict[str, object]) -> Path:
     return path
 
 
-def test_maps_deep_merge_and_later_files_win(tmp_path: Path) -> None:
-    base = _write(tmp_path / "base.yaml", {"trainer": {"lr": 1.0, "seed": 1, "nested": {"a": 1, "b": 2}}})
-    overlay = _write(tmp_path / "overlay.yaml", {"trainer": {"lr": 2.0, "nested": {"b": 3, "c": 4}}})
+def _merged(tmp_path: Path, *layers: dict[str, object]) -> dict[str, Any]:
+    return ConfigValues([_write(tmp_path / f"{i}.yaml", layer) for i, layer in enumerate(layers)]).merged()
 
-    merged = ConfigValues([base, overlay]).merged()
+
+def test_maps_deep_merge_and_later_files_win(tmp_path: Path) -> None:
+    base = {"trainer": {"lr": 1.0, "seed": 1, "nested": {"a": 1, "b": 2}}}
+    overlay = {"trainer": {"lr": 2.0, "nested": {"b": 3, "c": 4}}}
+
+    merged = _merged(tmp_path, base, overlay)
 
     assert merged == {"trainer": {"lr": 2.0, "seed": 1, "nested": {"a": 1, "b": 3, "c": 4}}}
 
 
 def test_lists_are_replaced_and_null_sets_none(tmp_path: Path) -> None:
-    base = _write(tmp_path / "base.yaml", {"names": ["a", "b"], "column": "speaker_id"})
-    overlay = _write(tmp_path / "overlay.yaml", {"names": ["c"], "column": None})
+    base = {"names": ["a", "b"], "column": "speaker_id"}
+    overlay = {"names": ["c"], "column": None}
 
-    assert ConfigValues([base, overlay]).merged() == {"names": ["c"], "column": None}
+    assert _merged(tmp_path, base, overlay) == {"names": ["c"], "column": None}
 
 
 def test_delete_removes_a_key_from_what_came_before(tmp_path: Path) -> None:
-    base = _write(tmp_path / "base.yaml", {"model": {"n_masks": 0, "d_model": 8}})
-    overlay = _write(tmp_path / "overlay.yaml", {"model": {"n_masks": {"$delete": True}}})
+    base = {"model": {"n_masks": 0, "d_model": 8}}
+    overlay = {"model": {"n_masks": {"$delete": True}}}
 
-    assert ConfigValues([base, overlay]).merged() == {"model": {"d_model": 8}}
+    assert _merged(tmp_path, base, overlay) == {"model": {"d_model": 8}}
 
 
 def test_new_entries_append_unless_positioned(tmp_path: Path) -> None:
-    base = _write(tmp_path / "base.yaml", {"pipeline": {"a": {"x": 1}, "b": {"x": 2}}})
-    overlay = _write(tmp_path / "overlay.yaml", {"pipeline": {
+    base = {"pipeline": {"a": {"x": 1}, "b": {"x": 2}}}
+    overlay = {"pipeline": {
         "c": {"x": 3},
         "first": {"$before": "a", "x": 0},
         "middle": {"$after": "a", "x": 9},
-    }})
+    }}
 
-    merged = ConfigValues([base, overlay]).merged()
+    merged = _merged(tmp_path, base, overlay)
 
     assert list(merged["pipeline"]) == ["first", "a", "middle", "b", "c"]
     assert merged["pipeline"]["middle"] == {"x": 9}
 
 
 def test_an_existing_entry_can_be_moved(tmp_path: Path) -> None:
-    base = _write(tmp_path / "base.yaml", {"pipeline": {"a": {"x": 1}, "b": {"x": 2}}})
-    overlay = _write(tmp_path / "overlay.yaml", {"pipeline": {"b": {"$before": "a"}}})
+    base = {"pipeline": {"a": {"x": 1}, "b": {"x": 2}}}
+    overlay = {"pipeline": {"b": {"$before": "a"}}}
 
-    merged = ConfigValues([base, overlay]).merged()
+    merged = _merged(tmp_path, base, overlay)
 
     assert list(merged["pipeline"]) == ["b", "a"]
     assert merged["pipeline"]["b"] == {"x": 2}
@@ -68,11 +73,8 @@ def test_an_existing_entry_can_be_moved(tmp_path: Path) -> None:
     {"$unknown": 1},
 ])
 def test_invalid_directives_are_rejected(tmp_path: Path, entry: dict[str, object]) -> None:
-    base = _write(tmp_path / "base.yaml", {"pipeline": {"a": {"x": 1}}})
-    overlay = _write(tmp_path / "overlay.yaml", {"pipeline": {"new": entry}})
-
     with pytest.raises(ValueError):
-        ConfigValues([base, overlay]).merged()
+        _merged(tmp_path, {"pipeline": {"a": {"x": 1}}}, {"pipeline": {"new": entry}})
 
 
 def test_sets_apply_after_every_file_and_parse_their_values_as_yaml(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@ import duckdb
 from torchcodec.decoders import AudioDecoder
 
 from larry.voice.data.preprocessing import scotus_transcript
-from tests.helpers.duckdb_checks import env_connection
+from tests.helpers.duckdb_checks import assert_only_known, env_connection
 
 
 def segment_connection(env_var: str, with_splits: bool = False) -> duckdb.DuckDBPyConnection:
@@ -150,14 +150,12 @@ KNOWN_ADV_JUSTICE_SURNAME = {
 
 
 def test_adv_with_justice_surname(con):
-    rows = con.execute("""
+    assert_only_known(con, """
                        SELECT DISTINCT s.speaker_id
                        FROM seg s,
                             bench b
                        WHERE s.speaker_id LIKE 'scotus:adv:%'
-                         AND s.speaker_id LIKE '% ' || split_part(b.name, ' ', -1)""").fetchall()
-    new = {r[0] for r in rows} - KNOWN_ADV_JUSTICE_SURNAME
-    assert not new, sorted(new)
+                         AND s.speaker_id LIKE '% ' || split_part(b.name, ' ', -1)""", KNOWN_ADV_JUSTICE_SURNAME)
 
 
 def test_audio_decodes(con):

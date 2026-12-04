@@ -2,15 +2,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import requests
 from datadiligence.rules import SpawningAPI
 from datasets import Dataset
 
-from larry.common.config.data.preprocessing.mapper_configs import UrlBytesMapperConfig
 from larry.common.config.data.preprocessing.pruner_configs import DoNotTrainPrunerConfig
 from larry.common.data.preprocessing.pruners import DoNotTrainPruner
-from larry.common.data.preprocessing.url_mappers import UrlBytesMapper
 from tests.helpers.common import provenance
+from tests.helpers.common_http import http_response, serve, url_bytes_mapper
 
 OPTED_OUT = {"https://a.example/2.jpg", "https://b.example/9.jpg"}
 
@@ -59,14 +57,6 @@ def test_a_missing_api_key_fails_instead_of_allowing_everything(monkeypatch: pyt
         pruner.preprocess_dataset(_dataset())
 
 
-def _response(headers: dict[str, str]) -> requests.Response:
-    response = requests.Response()
-    response.status_code = 200
-    response._content = b"payload"
-    response.headers.update(headers)
-    return response
-
-
 @pytest.mark.parametrize(("headers", "kept"), [
     ({}, True),
     ({"X-Robots-Tag": "noindex"}, True),
@@ -78,11 +68,8 @@ def _response(headers: dict[str, str]) -> requests.Response:
 def test_downloads_that_opt_out_in_their_headers_are_dropped(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], kept: bool,
 ) -> None:
-    config = UrlBytesMapperConfig(download_cache_dir=str(tmp_path / "cache"), busy_wait=0.0)
-    mapper = UrlBytesMapper(provenance(), config)
-    session = requests.Session()
-    monkeypatch.setattr(session, "get", lambda url, timeout, **kwargs: _response(headers))
-    monkeypatch.setattr(mapper, "_lazy_get_session", lambda: session)
+    mapper = url_bytes_mapper(tmp_path, busy_wait=0.0)
+    serve(mapper, monkeypatch, http_response(headers=headers))
 
     result = mapper.preprocess_example("https://a.example/1.jpg")
 
@@ -91,13 +78,8 @@ def test_downloads_that_opt_out_in_their_headers_are_dropped(
 
 
 def test_header_checks_can_be_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = UrlBytesMapperConfig(
-        download_cache_dir=str(tmp_path / "cache"), busy_wait=0.0, respect_opt_out_headers=False
-    )
-    mapper = UrlBytesMapper(provenance(), config)
-    session = requests.Session()
-    monkeypatch.setattr(session, "get", lambda url, timeout, **kwargs: _response({"X-Robots-Tag": "noai"}))
-    monkeypatch.setattr(mapper, "_lazy_get_session", lambda: session)
+    mapper = url_bytes_mapper(tmp_path, busy_wait=0.0, respect_opt_out_headers=False)
+    serve(mapper, monkeypatch, http_response(headers={"X-Robots-Tag": "noai"}))
 
     assert mapper.preprocess_example("https://a.example/1.jpg") is not None
 
@@ -114,8 +96,7 @@ def test_the_byte_rate_limit_spaces_downloads_out(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(url_mappers.time, "monotonic", lambda: clock["now"])
     monkeypatch.setattr(url_mappers.time, "sleep", sleep)
-    config = UrlBytesMapperConfig(download_cache_dir=str(tmp_path / "cache"), max_bytes_per_second=1000.0)
-    mapper = UrlBytesMapper(provenance(), config)
+    mapper = url_bytes_mapper(tmp_path, max_bytes_per_second=1000.0)
 
     for size in (600, 600, 600):
         mapper.throttle(size)
@@ -127,6 +108,6 @@ def test_no_rate_limit_means_no_waiting(tmp_path: Path, monkeypatch: pytest.Monk
     import larry.common.data.preprocessing.url_mappers as url_mappers
 
     monkeypatch.setattr(url_mappers.time, "sleep", lambda seconds: pytest.fail("slept without a limit"))
-    mapper = UrlBytesMapper(provenance(), UrlBytesMapperConfig(download_cache_dir=str(tmp_path / "cache")))
+    mapper = url_bytes_mapper(tmp_path)
 
     mapper.throttle(10 ** 9)

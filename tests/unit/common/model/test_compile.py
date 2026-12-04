@@ -1,13 +1,12 @@
-from types import SimpleNamespace
-
 import pytest
 import torch
 from torch import nn
+from torch._dynamo.utils import counters
 
 from larry.common.config.training.trainer_configs import CompileConfig
 from larry.common.model.compile import ModelCompiler
 from larry.multimodal.training.trainers import LarryMultimodalTrainer
-from tests.helpers.common import uninitialized
+from tests.helpers.common import with_config
 from tests.helpers.config_recipes import load_training
 from tests.unit.common.model.test_recurrent_trunk import _trunk, _x
 
@@ -88,12 +87,15 @@ def test_the_recurrent_trunk_compiles_per_block_and_keeps_its_loop_eager(compile
     assert "forward" not in trunk.__dict__
 
 
-@pytest.mark.parametrize("checkpointing", [False, True])
-def test_a_compiled_trunk_matches_eager_through_truncated_backprop(checkpointing: bool) -> None:
-    from torch._dynamo.utils import counters
-
+@pytest.fixture
+def fresh_dynamo() -> None:
     torch._dynamo.reset()
     counters.clear()
+
+
+@pytest.mark.usefixtures("fresh_dynamo")
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_a_compiled_trunk_matches_eager_through_truncated_backprop(checkpointing: bool) -> None:
     eager, compiled_trunk = _trunk(gradient_checkpointing=checkpointing), _trunk(gradient_checkpointing=checkpointing)
     ModelCompiler(CompileConfig(mode="blocks", backend="aot_eager")).apply(compiled_trunk)
 
@@ -118,7 +120,7 @@ def test_a_compiled_trunk_matches_eager_through_truncated_backprop(checkpointing
 
 
 def test_the_multimodal_trainer_refuses_whole_model_compilation() -> None:
-    trainer = uninitialized(LarryMultimodalTrainer, _config=SimpleNamespace(compile=CompileConfig(mode="model")))
+    trainer = with_config(LarryMultimodalTrainer, compile=CompileConfig(mode="model"))
 
     with pytest.raises(ValueError, match="compile.mode=blocks"):
         trainer.compile_model(Toy())
@@ -131,12 +133,9 @@ def test_the_overlay_turns_on_block_compilation() -> None:
     assert load_training("larry-vocoder").trainer.compile.mode == "blocks"
 
 
+@pytest.mark.usefixtures("fresh_dynamo")
 @pytest.mark.parametrize("training", [False, True])
 def test_growing_sequence_lengths_do_not_recompile_compiled_blocks(training: bool) -> None:
-    from torch._dynamo.utils import counters
-
-    torch._dynamo.reset()
-    counters.clear()
     trunk = _trunk(mean_thinking_steps=2, backprop_depth=1)
     ModelCompiler(CompileConfig(mode="blocks", backend="aot_eager")).apply(trunk)
     trunk.train(training)
@@ -159,11 +158,8 @@ def _fsmn_block(d_model: int = 16) -> nn.Module:
     return SpeechEncoderEncoderBlock(config)
 
 
+@pytest.mark.usefixtures("fresh_dynamo")
 def test_an_inductor_compiled_fsmn_block_trains_on_new_lengths_without_recompiling() -> None:
-    from torch._dynamo.utils import counters
-
-    torch._dynamo.reset()
-    counters.clear()
     block = _fsmn_block().train()
     eager = _fsmn_block().train()
     ModelCompiler(CompileConfig(mode="model")).apply(block)
@@ -185,13 +181,10 @@ def test_an_inductor_compiled_fsmn_block_trains_on_new_lengths_without_recompili
     assert warmed <= 8
 
 
+@pytest.mark.usefixtures("fresh_dynamo")
 def test_toggling_the_qk_probe_stops_compiling_once_both_states_are_seen() -> None:
-    from torch._dynamo.utils import counters
-
     from larry.common.training.qk_clip import QKClipHandler
 
-    torch._dynamo.reset()
-    counters.clear()
     block = _fsmn_block().train()
     assert "qk_probe_active" in block.attn.__dict__
     ModelCompiler(CompileConfig(mode="model", backend="aot_eager")).apply(block)

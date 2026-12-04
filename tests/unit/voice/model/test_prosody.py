@@ -4,8 +4,7 @@ import pytest
 import torch
 
 from larry.voice.model.prosody import F0RangePredictor, F0Statistics, HarmonicConditioning
-from tests.unit.voice.model.test_speech_decoder import _batch
-from tests.unit.voice.model.test_speech_decoder import _model as tiny_decoder
+from tests.helpers.voice import backbone_arguments, speech_decoder_batch, tiny_speech_decoder
 
 
 def _f0(frames: int = 40) -> torch.Tensor:
@@ -46,7 +45,7 @@ def test_the_range_predictor_starts_at_a_typical_speaking_pitch() -> None:
 
 
 def _harmonics(mode: str = "comb", bands: int | None = 8) -> HarmonicConditioning:
-    model = tiny_decoder()
+    model = tiny_speech_decoder()
     assert model.harmonics is not None
     return HarmonicConditioning(mode, model.harmonics.mel_weights, 16_000, 320, 8, 8.0, bands)  # type: ignore[arg-type]
 
@@ -79,7 +78,7 @@ def test_sinusoid_mode_and_missing_aperiodicity() -> None:
 
 
 def _prosody_batch() -> dict[str, torch.Tensor]:
-    batch = _batch()
+    batch = speech_decoder_batch()
     frames = batch["waveforms"].shape[1] // 320 + 1
     batch["f0"] = torch.cat([_f0(frames), 1.3 * _f0(frames)])
     batch["aperiodicity"] = torch.full((2, frames, 8), 0.3)
@@ -88,7 +87,7 @@ def _prosody_batch() -> dict[str, torch.Tensor]:
 
 @pytest.mark.parametrize("mode", ["comb", "sinusoid"])
 def test_decoding_with_f0_trains_the_range_head(mode: str) -> None:
-    model = tiny_decoder(harmonic_mode=mode, f0_dropout_rate=0.0, cfg_dropout_rate=0.0).train()
+    model = tiny_speech_decoder(harmonic_mode=mode, f0_dropout_rate=0.0, cfg_dropout_rate=0.0).train()
     batch = _prosody_batch()
 
     output = model(**batch)
@@ -103,16 +102,16 @@ def test_decoding_with_f0_trains_the_range_head(mode: str) -> None:
 
 
 def test_decoding_without_f0_has_no_range_term_and_runs() -> None:
-    model = tiny_decoder().train()
+    model = tiny_speech_decoder().train()
 
-    output = model(**_batch())
+    output = model(**speech_decoder_batch())
 
     assert output.f0_range is None
     assert torch.isfinite(output.logits).all()
 
 
 def test_true_f0_only_changes_the_conditioning_through_the_range() -> None:
-    model = tiny_decoder(f0_dropout_rate=0.0).eval()
+    model = tiny_speech_decoder(f0_dropout_rate=0.0).eval()
     batch = _prosody_batch()
     frames = model.unit_encoder(batch["unit_ids"], batch["unit_id_lengths"]).shape[-1]
     mask = torch.ones(2, frames, dtype=torch.bool)
@@ -126,10 +125,8 @@ def test_true_f0_only_changes_the_conditioning_through_the_range() -> None:
 
 
 def test_f0_dropout_zeroes_the_conditioning_for_dropped_rows() -> None:
-    model = tiny_decoder(f0_dropout_rate=1.0, cfg_dropout_rate=0.0).train()
-    seen: list[torch.Tensor] = []
-    backbone = model.backbone.forward
-    model.backbone.forward = lambda *a: seen.append(a[6]) or backbone(*a)  # type: ignore[method-assign]
+    model = tiny_speech_decoder(f0_dropout_rate=1.0, cfg_dropout_rate=0.0).train()
+    seen = backbone_arguments(model, 6)
 
     model(**_prosody_batch())
 
@@ -137,12 +134,10 @@ def test_f0_dropout_zeroes_the_conditioning_for_dropped_rows() -> None:
 
 
 def test_flat_generation_uses_the_requested_pitch() -> None:
-    model = tiny_decoder().eval()
+    model = tiny_speech_decoder().eval()
     batch = _prosody_batch()
     flat = torch.where(batch["f0"] > 0, torch.full_like(batch["f0"], 165.0), torch.zeros_like(batch["f0"]))
-    seen: list[torch.Tensor] = []
-    backbone = model.backbone.forward
-    model.backbone.forward = lambda *a: seen.append(a[6]) or backbone(*a)  # type: ignore[method-assign]
+    seen = backbone_arguments(model, 6)
 
     out = model.generate(
         batch["unit_ids"], batch["unit_id_lengths"], batch["speaker_ids"], steps=2,
@@ -157,7 +152,7 @@ def test_flat_generation_uses_the_requested_pitch() -> None:
 
 
 def test_prosody_can_be_turned_off() -> None:
-    model = tiny_decoder(prosody_conditioning=False).train()
+    model = tiny_speech_decoder(prosody_conditioning=False).train()
 
     output = model(**_prosody_batch())
 

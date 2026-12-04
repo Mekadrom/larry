@@ -19,7 +19,7 @@ from larry.common.model.model import LarryModelOutput
 from larry.common.training.trainers import LarryTrainer
 from larry.common.training.training_model import LarryModel
 from larry.common.training.viz_callbacks import VizCallback
-from tests.helpers.common import provenance
+from tests.helpers.common import provenance, reset_accelerate_state
 from tests.helpers.metrics import NullMetrics
 
 
@@ -89,9 +89,14 @@ def toy_config(**overrides: Any) -> ToyTrainerConfig:
 
 
 def toy_trainer[T: ToyTrainer](
-        trainer_type: type[T], metrics: Metrics, resume_dir: str | None = None, **overrides: Any
+        trainer_type: type[T], metrics: Metrics, resume_dir: str | None = None, run: Provenance | None = None,
+        **overrides: Any
 ) -> T:
-    return trainer_type(provenance(), ToyModel(), toy_config(**overrides), metrics, resume_dir=resume_dir)
+    return trainer_type(run or provenance(), ToyModel(), toy_config(**overrides), metrics, resume_dir=resume_dir)
+
+
+def quiet_toy_trainer[T: ToyTrainer](log_dir: Path | str, trainer_type: type[T] = ToyTrainer, **overrides: Any) -> T:
+    return toy_trainer(trainer_type, NullMetrics(str(log_dir)), **overrides)
 
 
 def train_toy[T: ToyTrainer](
@@ -100,3 +105,10 @@ def train_toy[T: ToyTrainer](
     trainer = toy_trainer(trainer_type, NullMetrics(str(log_dir)), resume_dir, **overrides)
     trainer.run()
     return trainer
+
+
+def resume_toy[T: ToyTrainer](
+        checkpoint: Path, log_dir: Path | str, trainer_type: type[T] = ToyTrainer, **overrides: Any
+) -> T:
+    reset_accelerate_state()
+    return train_toy(log_dir, trainer_type, str(checkpoint), **overrides)

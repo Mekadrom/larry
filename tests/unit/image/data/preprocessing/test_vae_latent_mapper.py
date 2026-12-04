@@ -1,4 +1,3 @@
-import io
 from pathlib import Path
 
 import numpy as np
@@ -7,30 +6,23 @@ import torch
 from datasets import Dataset
 from PIL import Image
 
-from larry.image.config.model.image_model_configs import ImageVAEConfig, PatchDiscriminatorConfig
 from larry.image.config.preprocessing.image_mapper_configs import LarryImageVAELatentExtractingMapperConfig
 from larry.image.data.preprocessing import image_mappers
 from larry.image.data.preprocessing.image_mappers import LarryImageVAELatentExtractingMapper
 from larry.image.model.vae import ImageVAE
 from tests.helpers.common import provenance
-
-TINY = ImageVAEConfig(
-    base_channels=16, channel_mults=[1, 2, 2], n_res_blocks=1, latent_channels=4, norm_groups=4,
-    discriminator=PatchDiscriminatorConfig(base_channels=8, n_layers=2, norm_groups=4),
-)
-
+from tests.helpers.image_fixtures import TINY_VAE, image_bytes
 
 def _png(width: int, height: int, seed: int) -> dict[str, object]:
     rng = np.random.default_rng(seed)
-    buffer = io.BytesIO()
-    Image.fromarray(rng.integers(0, 255, (height, width, 3), dtype=np.uint8)).save(buffer, format="PNG")
-    return {"bytes": buffer.getvalue(), "path": None}
+    image = Image.fromarray(rng.integers(0, 255, (height, width, 3), dtype=np.uint8))
+    return {"bytes": image_bytes(image), "path": None}
 
 
 @pytest.fixture
 def checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     torch.manual_seed(0)
-    ImageVAE(TINY).save_pretrained(tmp_path)
+    ImageVAE(TINY_VAE).save_pretrained(tmp_path)
     monkeypatch.setitem(image_mappers._VAES, str(tmp_path), ImageVAE.from_pretrained(str(tmp_path)).eval())
     return tmp_path
 
