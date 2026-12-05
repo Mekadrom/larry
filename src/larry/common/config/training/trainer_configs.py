@@ -58,6 +58,11 @@ class LarryTrainerConfig[M: DatasetMixtureConfig[Any] = DatasetMixtureConfig](Ta
     discriminator_lr: float | None = None
     discriminator_betas: tuple[float, float] | None = None
     discriminator_weight_decay: float | None = None
+    discriminator_max_grad_norm: float | None = None
+    discriminator_lr_scheduler_name: Literal["constant", "cosine"] | None = None
+    discriminator_warmup_steps: int | None = None
+    discriminator_decay_start_step: int | None = None
+    discriminator_min_lr: float | None = None
 
     muon_first_layer_names: list[str] = dataclasses.field(default_factory=list)
     muon_last_layer_names: list[str] = dataclasses.field(default_factory=list)

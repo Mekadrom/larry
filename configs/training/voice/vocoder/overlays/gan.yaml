@@ -2,18 +2,21 @@ model:
   discriminator:
     rows: 23
     fake_source: sampled
-    sampling_steps: 4
+    sampling_steps: [8, 16, 32]
     gradient_steps: 2
 trainer:
-  discriminator_lr: 0.0002
+  discriminator_lr: 0.0005
   discriminator_betas: [0.8, 0.99]
   discriminator_weight_decay: 0.01
+  discriminator_max_grad_norm: 10.0
+  discriminator_lr_scheduler_name: constant
+  discriminator_warmup_steps: 2000
   criterion:
     gan_loss: least_squares
     adversarial_weight: 0.1
     feature_matching_weight: 0.2
     discriminator_weight: 1.0
-    adversarial_start_step: 25000
+    adversarial_start_step: 15000
     adversarial_warmup_steps: 5000
   clips_per_batch: 47
   gradient_accumulation: 11

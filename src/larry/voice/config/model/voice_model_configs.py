@@ -136,7 +136,7 @@ class VocoderDiscriminatorConfig(Config):
     rows: int = 64
     segment_samples: int = 16384
     fake_source: Literal["one_step", "sampled"] = "one_step"
-    sampling_steps: int = 4
+    sampling_steps: list[int] = dataclasses.field(default_factory=lambda: [4])
     gradient_steps: int | None = None
     sway_coefficient: float | None = -1.0
 

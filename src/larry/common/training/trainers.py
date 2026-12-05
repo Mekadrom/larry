@@ -47,6 +47,30 @@ from larry.common.utils.registrable import Registrable
 from larry.common.utils.types import TypeRegistry
 
 
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class LRSchedule:
+    name: str
+    warmup_steps: int
+    decay_start_step: int | None
+    min_factor: float
+    total_steps: int
+
+    def factor(self, step: int) -> float:
+        if step < self.warmup_steps:
+            return 1e-8 + (1.0 - 1e-8) * step / self.warmup_steps
+
+        if self.name == "constant":
+            return 1.0
+        if self.name != "cosine":
+            raise ValueError(f"Unrecognized lr_scheduler_name: {self.name}")
+
+        decay_start = self.warmup_steps if self.decay_start_step is None else self.decay_start_step
+        if step < decay_start:
+            return 1.0
+        progress = min(1.0, (step - decay_start) / max(1, self.total_steps - decay_start))
+        return self.min_factor + (1.0 - self.min_factor) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
 def _reduce_sum(accelerator: Accelerator, tensor: torch.Tensor) -> torch.Tensor:
     """Minor helper for casting the output of an accelerator tensor reduction to a tensor."""
     return cast(torch.Tensor, accelerator.reduce(tensor, reduction="sum"))
@@ -268,7 +292,8 @@ D: Dataset = Dataset,
         trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad and id(p) not in adversarial]
         optimizers = self.make_generator_optimizers(model, trainable)
         if discriminators:
-            optimizers.append(self.make_discriminator_optimizer(discriminators))
+            self.discriminator_optimizer = self.make_discriminator_optimizer(discriminators)
+            optimizers.append(self.discriminator_optimizer)
 
         return optimizers
 
@@ -322,31 +347,43 @@ D: Dataset = Dataset,
             weight_decay=self.config.weight_decay
         )
 
+    def lr_schedule(self) -> LRSchedule:
+        config = self.config
+        return LRSchedule(
+            name=config.lr_scheduler_name,
+            warmup_steps=config.warmup_steps,
+            decay_start_step=config.decay_start_step,
+            min_factor=config.min_lr / config.lr,
+            total_steps=self.total_steps,
+        )
+
+    def discriminator_lr_schedule(self) -> LRSchedule:
+        config, schedule = self.config, self.lr_schedule()
+        lr = config.lr if config.discriminator_lr is None else config.discriminator_lr
+        return dataclasses.replace(
+            schedule,
+            name=schedule.name if config.discriminator_lr_scheduler_name is None
+            else config.discriminator_lr_scheduler_name,
+            warmup_steps=schedule.warmup_steps if config.discriminator_warmup_steps is None
+            else config.discriminator_warmup_steps,
+            decay_start_step=schedule.decay_start_step if config.discriminator_decay_start_step is None
+            else config.discriminator_decay_start_step,
+            min_factor=schedule.min_factor if config.discriminator_min_lr is None else config.discriminator_min_lr / lr,
+        )
+
     def lr_factor(self, step: int) -> float:
         """The LR multiplier at an optimizer step: linear warmup, then constant or cosine decay to ``min_lr``.
 
         Allows resuming - restores only the step count and the schedule comes from the current config.
         """
-        config = self.config
-        if step < config.warmup_steps:
-            return 1e-8 + (1.0 - 1e-8) * step / config.warmup_steps
-
-        if config.lr_scheduler_name == "constant":
-            return 1.0
-        if config.lr_scheduler_name != "cosine":
-            raise ValueError(f"Unrecognized lr_scheduler_name: {config.lr_scheduler_name}")
-
-        decay_start = config.warmup_steps if config.decay_start_step is None else config.decay_start_step
-        if step < decay_start:
-            return 1.0
-        progress = min(1.0, (step - decay_start) / max(1, self.total_steps - decay_start))
-        min_factor = config.min_lr / config.lr
-        return min_factor + (1.0 - min_factor) * 0.5 * (1.0 + math.cos(math.pi * progress))
+        return self.lr_schedule().factor(step)
 
     def make_lr_scheduler(self, optimizer: Optimizer) -> LRScheduler:
         """Instantiates the LR scheduler for one optimizer from ``lr_factor``."""
+        discriminator = optimizer is self.__dict__.get("discriminator_optimizer")
+        schedule = self.discriminator_lr_schedule() if discriminator else self.lr_schedule()
         # a plain function, not the bound method, so LambdaLR doesn't put its __dict__ into the saved state
-        return LambdaLR(optimizer, lambda step: self.lr_factor(step))
+        return LambdaLR(optimizer, lambda step: schedule.factor(step))
 
     def load(self, resume_dir: str | None = None) -> None:
         """Loads the train state from the specified ``resume_dir``."""
@@ -676,30 +713,38 @@ D: Dataset = Dataset,
 
         if self.config.max_grad_norm is not None:
             stats = MetricDict()
-            for index, ((norm_tag, coef_tag), parameters) in enumerate(self.clipping_groups()):
+            for index, ((norm_tag, coef_tag), parameters, max_norm) in enumerate(self.clipping_groups()):
                 if index == 0:
-                    total = self.accelerator.clip_grad_norm_(parameters, self.config.max_grad_norm)
+                    total = self.accelerator.clip_grad_norm_(parameters, max_norm)
                 else:
-                    total = torch.nn.utils.clip_grad_norm_(parameters, self.config.max_grad_norm)
+                    total = torch.nn.utils.clip_grad_norm_(parameters, max_norm)
                 if total is not None and self.train_state.global_step % self.config.logging_steps == 0:
                     total_norm = float(total)
                     stats.add_metrics([
                         ScalarMetricEntry(tag=norm_tag, scalar=total_norm),
-                        ScalarMetricEntry(tag=coef_tag, scalar=min(1.0, self.config.max_grad_norm / (total_norm + 1e-6))),
+                        ScalarMetricEntry(tag=coef_tag, scalar=min(1.0, max_norm / (total_norm + 1e-6))),
                     ])
         return stats
 
-    def clipping_groups(self) -> list[tuple[tuple[str, str], list[nn.Parameter]]]:
+    def clipping_groups(self) -> list[tuple[tuple[str, str], list[nn.Parameter], float]]:
+        config = self.config
         generator_tags = ("grad_norm/total_unclipped", "grad_norm/clip_coef")
         discriminators = self.discriminator_parameters(self.model)
         if not discriminators:
-            return [(generator_tags, list(self.model.parameters()))]
+            return [(generator_tags, list(self.model.parameters()), config.max_grad_norm)]
 
         adversarial = {id(p) for p in discriminators}
         generator = [p for p in self.model.parameters() if id(p) not in adversarial]
+        discriminator_max = (
+            config.max_grad_norm if config.discriminator_max_grad_norm is None else config.discriminator_max_grad_norm
+        )
         return [
-            (generator_tags, generator),
-            (("grad_norm/discriminator_unclipped", "grad_norm/discriminator_clip_coef"), discriminators),
+            (generator_tags, generator, config.max_grad_norm),
+            (
+                ("grad_norm/discriminator_unclipped", "grad_norm/discriminator_clip_coef"),
+                discriminators,
+                discriminator_max,
+            ),
         ]
 
     def save(self, step: int) -> None:

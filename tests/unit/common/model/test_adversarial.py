@@ -172,8 +172,14 @@ def _trainer(**config: object) -> LarryTrainer:
         "optimizer_name": "muon", "lr": 1e-3, "weight_decay": 0.1, "adamw_betas": (0.9, 0.999),
         "optimizer_config": {}, "muon_first_layer_names": [], "muon_last_layer_names": [],
         "discriminator_lr": None, "discriminator_betas": None, "discriminator_weight_decay": None,
+        "max_grad_norm": 1.0, "discriminator_max_grad_norm": None,
+        "lr_scheduler_name": "cosine", "warmup_steps": 10, "decay_start_step": 50, "min_lr": 1e-4,
+        "discriminator_lr_scheduler_name": None, "discriminator_warmup_steps": None,
+        "discriminator_decay_start_step": None, "discriminator_min_lr": None,
     }
-    return with_config(Trainer, **(defaults | config))
+    trainer = with_config(Trainer, **(defaults | config))
+    trainer.total_steps = 100
+    return trainer
 
 
 def test_discriminators_get_their_own_adamw_and_leave_the_generator_split_alone() -> None:
@@ -200,14 +206,59 @@ def test_unset_discriminator_settings_follow_the_trainers_adamw() -> None:
 
 
 def test_models_without_discriminators_keep_one_clipping_group() -> None:
-    plain = uninitialized(Trainer, _model=nn.Linear(2, 2))
-    split = uninitialized(Trainer, _model=Generator())
+    plain = _trainer()
+    plain._model = nn.Linear(2, 2)
+    split = _trainer(discriminator_max_grad_norm=10.0)
+    split._model = Generator()
 
-    assert [tags for tags, _ in plain.clipping_groups()] == [("grad_norm/total_unclipped", "grad_norm/clip_coef")]
-    (generator_tags, generator), (discriminator_tags, discriminator) = split.clipping_groups()
+    assert [(tags, limit) for tags, _, limit in plain.clipping_groups()] == [
+        (("grad_norm/total_unclipped", "grad_norm/clip_coef"), 1.0)
+    ]
+    (_, generator, generator_limit), (discriminator_tags, discriminator, discriminator_limit) = split.clipping_groups()
     assert discriminator_tags == ("grad_norm/discriminator_unclipped", "grad_norm/discriminator_clip_coef")
     assert {id(p) for p in discriminator} == {id(p) for p in split.model.adversarial.parameters()}
     assert {id(p) for p in generator} == {id(p) for p in split.model.blocks.parameters()}
+    assert (generator_limit, discriminator_limit) == (1.0, 10.0)
+
+
+def test_the_discriminator_clip_limit_follows_the_trainers_when_unset() -> None:
+    trainer = _trainer()
+    trainer._model = Generator()
+
+    assert [limit for *_, limit in trainer.clipping_groups()] == [1.0, 1.0]
+
+
+def test_the_discriminator_can_hold_a_constant_rate_after_its_own_warmup() -> None:
+    trainer = _trainer(
+        discriminator_lr=5e-4, discriminator_lr_scheduler_name="constant", discriminator_warmup_steps=4,
+    )
+    model = Generator()
+    optimizers = trainer.make_optimizers(model)
+    schedulers = [trainer.make_lr_scheduler(o) for o in optimizers]
+
+    factors = [[s.lr_lambdas[0](step) for step in (0, 2, 4, 10, 60, 100)] for s in schedulers]
+
+    *generator, discriminator = factors
+    assert discriminator == pytest.approx([1e-8, 0.5, 1.0, 1.0, 1.0, 1.0])
+    assert all(f == generator[0] for f in generator)
+    assert generator[0][:4] == pytest.approx([1e-8, 0.2, 0.4, 1.0])
+    assert generator[0][5] == pytest.approx(0.1) and generator[0][4] < 1.0
+
+
+def test_an_unset_discriminator_schedule_matches_the_generators_and_keeps_its_min_lr_ratio() -> None:
+    trainer = _trainer(discriminator_lr=5e-4)
+
+    generator, discriminator = trainer.lr_schedule(), trainer.discriminator_lr_schedule()
+
+    assert discriminator == generator
+    steps = (0, 5, 75, 100)
+    assert [discriminator.factor(step) for step in steps] == [generator.factor(step) for step in steps]
+
+
+def test_a_discriminator_min_lr_sets_its_own_floor() -> None:
+    schedule = _trainer(discriminator_lr=5e-4, discriminator_min_lr=5e-5).discriminator_lr_schedule()
+
+    assert schedule.factor(100) == pytest.approx(0.1) and schedule.name == "cosine"
 
 
 def test_block_compilation_leaves_discriminators_alone() -> None:

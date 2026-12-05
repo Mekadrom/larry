@@ -195,10 +195,13 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         noise = torch.randn(
             (rows.shape[0], 2 * self.n_bins, frames), device=mels.device, generator=self.noise_generator,
         )
+        steps = config.sampling_steps[
+            int(torch.randint(len(config.sampling_steps), (1,), device=mels.device, generator=self.noise_generator))
+        ]
         spec = self.integrate(
             lambda x, t: self.backbone(x, t, conditioning, mask),
             noise,
-            config.sampling_steps,
+            steps,
             config.sway_coefficient,
             config.gradient_steps,
         )

@@ -190,11 +190,13 @@ def test_the_gan_overlays_configure_a_late_least_squares_gan() -> None:
 
     assert isinstance(definition.model.discriminator, VocoderDiscriminatorConfig)
     assert definition.trainer.criterion.gan_loss == "least_squares"
-    assert definition.trainer.criterion.adversarial_start_step == 25_000
+    assert definition.trainer.criterion.adversarial_start_step == 15_000
     assert definition.trainer.discriminator_betas == (0.8, 0.99)
     assert definition.model.discriminator.rows == 23
     discriminator = definition.model.discriminator
-    assert (discriminator.fake_source, discriminator.sampling_steps, discriminator.gradient_steps) == ("sampled", 4, 2)
+    assert (discriminator.fake_source, discriminator.sampling_steps, discriminator.gradient_steps) == (
+        "sampled", [8, 16, 32], 2,
+    )
     assert (definition.trainer.clips_per_batch, definition.trainer.gradient_accumulation) == (47, 11)
     assert load_training("larry-vocoder").model.discriminator is None
 
@@ -222,7 +224,7 @@ def _gan_steps_on_each_process(fake_source: str) -> None:
     from larry.common.criteria.criterion import weighted_total
 
     accelerator = Accelerator(cpu=True)
-    model = _model(discriminator=dataclasses.replace(SMALL, fake_source=fake_source, sampling_steps=2))
+    model = _model(discriminator=dataclasses.replace(SMALL, fake_source=fake_source, sampling_steps=[2]))
     criterion = VocoderCriterion(
         VocoderCriterionConfig(adversarial_weight=0.1, feature_matching_weight=0.2, gan_loss="least_squares"), TINY,
     )
@@ -263,7 +265,7 @@ def test_adversarial_terms_have_one_value_per_batch_row_so_every_rank_groups_the
         assert torch.allclose(terms[name].value, per_discriminator_row[name].value)
 
 
-SAMPLED = dataclasses.replace(SMALL, fake_source="sampled", sampling_steps=3, gradient_steps=1)
+SAMPLED = dataclasses.replace(SMALL, fake_source="sampled", sampling_steps=[3], gradient_steps=1)
 
 
 def test_sampled_rows_are_random_but_repeat_under_a_seeded_noise_generator() -> None:
@@ -323,3 +325,38 @@ def test_the_discriminator_trains_on_sampled_fakes_without_touching_the_generato
 
     assert all(p.grad is None for p in model.backbone.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.adversarial.parameters())
+
+
+def test_each_micro_batch_draws_its_sampler_step_count_from_the_configured_list(
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _model(discriminator=dataclasses.replace(SAMPLED, sampling_steps=[2, 5, 7]))
+    waveforms, lengths = _batch()
+    mels, mel_lengths = model.frontend(waveforms, lengths)
+    frames = mels.shape[-1] * model.mel_upsample
+    drawn: list[int] = []
+    integrate = model.integrate
+    monkeypatch.setattr(
+        model, "integrate", lambda fn, x, steps, *args: drawn.append(steps) or integrate(fn, x, steps, *args),
+    )
+
+    model.noise_generator = torch.Generator().manual_seed(0)
+    for _ in range(12):
+        model.adversarial_fakes(torch.tensor([0, 1]), mels, mel_lengths, frames, torch.zeros(4, 1))
+
+    assert set(drawn) == {2, 5, 7}
+    model.noise_generator = torch.Generator().manual_seed(0)
+    repeat: list[int] = []
+    monkeypatch.setattr(
+        model, "integrate", lambda fn, x, steps, *args: repeat.append(steps) or integrate(fn, x, steps, *args),
+    )
+    for _ in range(12):
+        model.adversarial_fakes(torch.tensor([0, 1]), mels, mel_lengths, frames, torch.zeros(4, 1))
+    assert repeat == drawn
+
+
+def test_the_gan_overlay_gives_the_discriminator_a_constant_rate_and_looser_clipping() -> None:
+    trainer = load_training("larry-vocoder+gan").trainer
+
+    assert (trainer.discriminator_lr, trainer.discriminator_lr_scheduler_name) == (5e-4, "constant")
+    assert (trainer.discriminator_warmup_steps, trainer.discriminator_max_grad_norm) == (2000, 10.0)
