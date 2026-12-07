@@ -263,7 +263,7 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
         pred = self.backbone(xt, t, self.upsample_mels(mels, frames), mask)
         estimates = self.one_step_spectra(xt, t, pred)
         waveform_estimates = self.decode_spectra(estimates)
-        adversarial, adversarial_rows = None, None
+        adversarial, adversarial_rows, real, fake = None, None, None, None
         if self.adversarial is not None and waveforms is not None and waveform_lengths is not None:
             adversarial_rows = self.adversarial_rows(t)
             with torch.set_grad_enabled(adversarial_gradients and torch.is_grad_enabled()):
@@ -282,6 +282,8 @@ class LarryVocoder(VoiceModel[LarryVocoderConfig], PyTorchModelHubMixin, Conditi
             waveform_estimates=waveform_estimates,
             adversarial=adversarial,
             adversarial_rows=adversarial_rows,
+            adversarial_real=real,
+            adversarial_fake=fake,
         )
 
     @staticmethod

@@ -360,3 +360,46 @@ def test_the_gan_overlay_gives_the_discriminator_a_constant_rate_and_looser_clip
 
     assert (trainer.discriminator_lr, trainer.discriminator_lr_scheduler_name) == (5e-4, "constant")
     assert (trainer.discriminator_warmup_steps, trainer.discriminator_max_grad_norm) == (2000, 10.0)
+
+
+@pytest.mark.parametrize(("step", "weight"), [(0, 0.0), (20, 2.0)])
+def test_the_sampled_mel_loss_anchors_fakes_only_once_the_generator_term_is_on(step: int, weight: float) -> None:
+    torch.manual_seed(0)
+    model = _model(discriminator=SAMPLED)
+    torch.nn.init.normal_(model.backbone.out.weight, std=0.02)
+    criterion = VocoderCriterion(
+        VocoderCriterionConfig(adversarial_weight=0.1, adversarial_start_step=10, sampled_mel_weight=2.0), TINY,
+    )
+    output, batch = _forward(model, adversarial_gradients=criterion.adversarial_weight(step) != 0)
+
+    term = criterion.loss_terms(output, **batch, step=step)["sampled_mel_loss"]
+
+    assert term.weight == weight and term.sums.shape == term.counts.shape == (4,)
+    assert term.counts.tolist() == [float(row in set(output.adversarial_rows.tolist())) for row in range(4)]
+    assert float(term.value) > 0 and term.sums.requires_grad == (weight != 0)
+    if weight:
+        term.value.backward()
+        assert model.backbone.out.weight.grad is not None and model.backbone.out.weight.grad.abs().sum() > 0
+        assert all(p.grad is None for p in model.adversarial.parameters())
+
+
+def test_the_sampled_mel_loss_is_the_mel_distance_between_each_fake_and_its_real_window() -> None:
+    torch.manual_seed(0)
+    model = _model(discriminator=SAMPLED)
+    output, batch = _forward(model, adversarial_gradients=False)
+    criterion = VocoderCriterion(VocoderCriterionConfig(), TINY)
+    lengths = torch.full((output.adversarial_real.shape[0],), output.adversarial_real.shape[-1])
+
+    term = criterion.sampled_mel_term(output, 0)
+    copy = dataclasses.replace(output, adversarial_fake=output.adversarial_real.clone())
+
+    real_mels, _ = model.frontend(output.adversarial_real, lengths)
+    fake_mels, _ = model.frontend(output.adversarial_fake, lengths)
+    assert torch.allclose(term.sums, (fake_mels - real_mels).abs().flatten(1).mean(dim=1))
+    assert float(criterion.sampled_mel_term(copy, 0).value) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_the_sampled_mel_overlay_sets_only_its_weight() -> None:
+    overlay = CONFIG_ROOT / "training/voice/vocoder/overlays/gan_sampled_mel.yaml"
+
+    assert yaml.safe_load(overlay.read_text()) == {"trainer": {"criterion": {"sampled_mel_weight": 2.0}}}

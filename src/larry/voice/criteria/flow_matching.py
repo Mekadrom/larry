@@ -102,6 +102,18 @@ class VocoderCriterion(AdversarialTerms, ConditionalFlowMatchingCriterion[LarryV
 
         return self.estimate_term(self.config.stft_weight, values, model_output.t)
 
+    def sampled_mel_term(self, model_output: LarryVocoderOutput, step: int | None) -> LossTerm:
+        assert model_output.adversarial_real is not None and model_output.adversarial_fake is not None
+        weight = self.config.sampled_mel_weight if self.adversarial_weight(step) != 0 else 0.0
+        real, fake = model_output.adversarial_real, model_output.adversarial_fake
+        lengths = torch.full((real.shape[0],), real.shape[-1], device=real.device)
+        with self.gradients_for(weight):
+            real_mels, _ = self.frontend(real.float(), lengths)
+            fake_mels, _ = self.frontend(fake.float(), lengths)
+            values = (fake_mels - real_mels.detach()).abs().flatten(1).mean(dim=1)
+
+        return LossTerm(weight=weight, sums=values, counts=torch.ones_like(values))
+
     def mel_term(self, model_output: LarryVocoderOutput, mels: torch.Tensor, mel_lengths: torch.Tensor) -> LossTerm:
         estimates = model_output.waveform_estimates
         with self.gradients_for(self.config.mel_weight):
@@ -151,6 +163,9 @@ class VocoderCriterion(AdversarialTerms, ConditionalFlowMatchingCriterion[LarryV
                 name: self.batch_rows(term, model_output.adversarial_rows, model_output.t.shape[0])
                 for name, term in self.adversarial_terms(model_output.adversarial, step).items()
             }
+            terms["sampled_mel_loss"] = self.batch_rows(
+                self.sampled_mel_term(model_output, step), model_output.adversarial_rows, model_output.t.shape[0],
+            )
 
         return terms
 

@@ -36,3 +36,4 @@ class VocoderCriterionConfig(AdversarialCriterionConfig):
     phase_gd_weight: float = 0.0
     phase_iaf_weight: float = 0.0
     phase_magnitude_power: float = 1.0
+    sampled_mel_weight: float = 0.0
