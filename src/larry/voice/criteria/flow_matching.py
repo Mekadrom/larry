@@ -102,9 +102,13 @@ class VocoderCriterion(AdversarialTerms, ConditionalFlowMatchingCriterion[LarryV
 
         return self.estimate_term(self.config.stft_weight, values, model_output.t)
 
+    def adversarial_ramp(self, step: int | None) -> float:
+        full = self.config.adversarial_weight
+        return self.adversarial_weight(step) / full if full != 0 else 0.0
+
     def sampled_mel_term(self, model_output: LarryVocoderOutput, step: int | None) -> LossTerm:
         assert model_output.adversarial_real is not None and model_output.adversarial_fake is not None
-        weight = self.config.sampled_mel_weight if self.adversarial_weight(step) != 0 else 0.0
+        weight = self.config.sampled_mel_weight * self.adversarial_ramp(step)
         real, fake = model_output.adversarial_real, model_output.adversarial_fake
         lengths = torch.full((real.shape[0],), real.shape[-1], device=real.device)
         with self.gradients_for(weight):

@@ -403,3 +403,21 @@ def test_the_sampled_mel_overlay_sets_only_its_weight() -> None:
     overlay = CONFIG_ROOT / "training/voice/vocoder/overlays/gan_sampled_mel.yaml"
 
     assert yaml.safe_load(overlay.read_text()) == {"trainer": {"criterion": {"sampled_mel_weight": 2.0}}}
+
+
+@pytest.mark.parametrize(("step", "fraction"), [(9, 0.0), (10, 0.25), (12, 0.75), (13, 1.0), (40, 1.0), (None, 1.0)])
+def test_the_sampled_mel_weight_ramps_in_with_the_adversarial_term(step: int | None, fraction: float) -> None:
+    criterion = VocoderCriterion(VocoderCriterionConfig(
+        adversarial_weight=0.1, adversarial_start_step=10, adversarial_warmup_steps=4, sampled_mel_weight=2.0,
+    ), TINY)
+    output, _ = _forward(_model(discriminator=SAMPLED), adversarial_gradients=False)
+
+    assert criterion.sampled_mel_term(output, step).weight == pytest.approx(2.0 * fraction)
+    assert criterion.adversarial_weight(step) == pytest.approx(0.1 * fraction)
+
+
+def test_without_an_adversarial_term_the_mel_anchor_stays_off() -> None:
+    criterion = VocoderCriterion(VocoderCriterionConfig(adversarial_weight=0.0, sampled_mel_weight=2.0), TINY)
+    output, _ = _forward(_model(discriminator=SAMPLED), adversarial_gradients=False)
+
+    assert criterion.sampled_mel_term(output, 100).weight == 0.0
