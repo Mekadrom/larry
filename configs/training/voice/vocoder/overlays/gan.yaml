@@ -13,9 +13,10 @@ trainer:
   discriminator_warmup_steps: 2000
   criterion:
     gan_loss: least_squares
-    adversarial_weight: 0.1
-    feature_matching_weight: 0.2
+    adversarial_weight: 0.2
+    feature_matching_weight: 1.0
     discriminator_weight: 1.0
+    sampled_mel_weight: 2.0
     adversarial_start_step: 15000
     adversarial_warmup_steps: 5000
   clips_per_batch: 47
