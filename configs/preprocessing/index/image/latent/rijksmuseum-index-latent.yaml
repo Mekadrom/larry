@@ -4,11 +4,11 @@ preprocessor:
       - id
 dataset:
   type: IndexedSourceDatasetConfig
-  path: /home/zadar/.cache/larry/datasets/index/image/caption/smithsonian_open_access_fishes-index-caption/
+  path: /home/zadar/.cache/larry/datasets/index/image/caption/rijksmuseum-index-caption/
   split_sources:
     train: train
-  source_path: /home/zadar/.cache/larry/datasets/normalized/image/smithsonian_open_access_fishes-normalized/
-  cache_dir: /home/zadar/.cache/larry/intermediates/index/image/latent/smithsonian_open_access_fishes-index-latent/
+  source_path: /home/zadar/.cache/larry/datasets/normalized/image/rijksmuseum-normalized/
+  cache_dir: /home/zadar/.cache/larry/intermediates/index/image/latent/rijksmuseum-index-latent/
 pipeline:
   skip_image_decoding:
     type: ColumnCastingPreprocessorConfig
