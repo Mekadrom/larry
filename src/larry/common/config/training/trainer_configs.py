@@ -64,6 +64,12 @@ class LarryTrainerConfig[M: DatasetMixtureConfig[Any] = DatasetMixtureConfig](Ta
     discriminator_decay_start_step: int | None = None
     discriminator_min_lr: float | None = None
 
+    ema_decay: float | None = None
+    ema_start_step: int = 0
+    ema_update_every: int = 1
+    ema_eval: bool = True
+    ema_viz: bool = True
+
     muon_first_layer_names: list[str] = dataclasses.field(default_factory=list)
     muon_last_layer_names: list[str] = dataclasses.field(default_factory=list)
     muon_qk_clip_tau: float = 60.0

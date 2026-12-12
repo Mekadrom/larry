@@ -39,6 +39,7 @@ from larry.common.model.flow import ConditionalFlowMatching
 from larry.common.model.model import LarryModelOutput
 from larry.common.model.pretrained import MODEL_CONFIG_FILE
 from larry.common.training.callbacks import ModelInitLoggingCallback, TrainingCallback, TrainLossByTokens
+from larry.common.training.ema import ModelEMA
 from larry.common.training.qk_clip import QKClipCallback, QKClipHandler
 from larry.common.training.training_model import LarryModel
 from larry.common.training.viz_callbacks import VizCallback
@@ -391,6 +392,29 @@ D: Dataset = Dataset,
         if resume_dir:
             self.accelerator.load_state(resume_dir)
 
+        self.ema = self.make_ema()
+        if self.ema is not None and resume_dir and not self.ema.load(Path(resume_dir)):
+            self.log.info(f"no ema weights in {resume_dir}; starting the ema from the loaded weights")
+
+    def make_ema(self) -> ModelEMA | None:
+        config = self.config
+        if config.ema_decay is None:
+            return None
+
+        return ModelEMA(
+            self.unwrapped_model,
+            config.ema_decay,
+            start_step=config.ema_start_step,
+            update_every=config.ema_update_every,
+            excluded=self.discriminator_parameters(self.unwrapped_model),
+        )
+
+    @contextlib.contextmanager
+    def ema_weights(self, enabled: bool = True) -> Iterator[None]:
+        """Swaps the ema weights into the model for the duration, when the run keeps an ema."""
+        with self.ema.applied() if self.ema is not None and enabled else contextlib.nullcontext():
+            yield
+
     def count_tokens(self, batch: Mapping[str, Any]) -> None:
         """Allows tracking of total tokens seen by the trained model over time during training.
 
@@ -514,6 +538,8 @@ D: Dataset = Dataset,
     def after_optimizer_step(self, loss: torch.Tensor, step: int) -> MetricDict | None:
         """Handles callbacks, metrics, and recordkeeping."""
         step_metrics = MetricDict()
+        if self.ema is not None and not any(o.step_was_skipped for o in self.optimizers):
+            self.ema.update(step + 1)
 
         if step % self.config.logging_steps == 0:
             step_metrics.add_metric(ScalarMetricEntry(tag="train/loss", scalar=loss.item()))
@@ -580,8 +606,17 @@ D: Dataset = Dataset,
             for flow in flows:
                 flow.noise_generator = None
 
-    @torch.no_grad()
     def evaluate(self) -> torch.Tensor:
+        """Evaluates the trained weights, then the ema weights under ``eval_ema`` when the run keeps an ema."""
+        loss = self.evaluate_weights("eval")
+        if self.ema is not None and self.config.ema_eval:
+            with self.ema_weights():
+                self.evaluate_weights("eval_ema")
+
+        return loss
+
+    @torch.no_grad()
+    def evaluate_weights(self, split: str) -> torch.Tensor:
         """Does the entire evaluation loop over the finite eval dataloader.
 
         Every loss term is summed per row, so the loss and each of its components are logged overall and for every
@@ -648,9 +683,22 @@ D: Dataset = Dataset,
             for name, value in statistics.items()
         }))
 
-        self.metrics.batch_metrics(eval_metrics, self.train_state.global_step)
+        self.metrics.batch_metrics(self.renamed_split(eval_metrics, split), self.train_state.global_step)
 
         return avg_loss
+
+    @staticmethod
+    def renamed_split(metrics: MetricDict, split: str) -> MetricDict:
+        if split == "eval":
+            return metrics
+
+        renamed = MetricDict()
+        for tag, entry in metrics.items():
+            if tag.startswith("eval/"):
+                tag = f"{split}/{tag.removeprefix('eval/')}"
+                entry = dataclasses.replace(entry, tag=tag)
+            renamed[tag] = entry
+        return renamed
 
     def reduced_eval_totals(
             self,
@@ -752,6 +800,8 @@ D: Dataset = Dataset,
         self.sync_tokens_seen()
         path = Path(self.metrics.log_dir).expanduser().resolve() / f"checkpoint-{step}"
         self.accelerator.save_state(str(path))
+        if self.ema is not None and self.accelerator.is_main_process:
+            self.ema.save(path)
 
     def on_step_begin(self, step: int) -> MetricDict:
         """Calls all training callbacks through their on_step_begin entrypoint."""

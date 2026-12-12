@@ -8,6 +8,8 @@ from larry.common.config.criteria.criterion_configs import AdversarialCriterionC
 from larry.common.criteria.criterion import LossTerm
 from larry.common.model.adversarial import AdversarialOutput, DiscriminatorOutput
 
+FEATURE_MAGNITUDE_EPS = 1e-6
+
 
 class AdversarialLoss:
     def __init__(self, config: AdversarialCriterionConfig) -> None:
@@ -51,11 +53,18 @@ class AdversarialLoss:
 
     def feature_matching_values(self, output: AdversarialOutput) -> torch.Tensor:
         distances = [
-            (fake.float() - real.detach().float()).abs()
+            self.feature_distance(fake.float(), real.detach().float())
             for fakes, reals in zip(output.generator.features, output.real.features, strict=True)
             for fake, real in zip(fakes, reals, strict=True)
         ]
-        return self.heads_mean(distances)
+        return torch.stack(distances).mean(dim=0)
+
+    def feature_distance(self, fake: torch.Tensor, real: torch.Tensor) -> torch.Tensor:
+        distance = self.per_row((fake - real).abs())
+        if self.config.feature_matching_normalization == "real_magnitude":
+            distance = distance / self.per_row(real.abs()).clamp(min=FEATURE_MAGNITUDE_EPS)
+
+        return distance
 
     def logit_means(self, side: DiscriminatorOutput) -> torch.Tensor:
         return self.heads_mean([logits.detach() for logits in side.logits])

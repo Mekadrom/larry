@@ -17,6 +17,7 @@ class AdversarialCriterionConfig(CriterionConfig):
     adversarial_warmup_steps: int = 0
     discriminator_weight: float = 1.0
     feature_matching_weight: float = 0.0
+    feature_matching_normalization: Literal["none", "real_magnitude"] = "none"
     gan_loss: Literal["hinge", "least_squares"] = "hinge"
 
 

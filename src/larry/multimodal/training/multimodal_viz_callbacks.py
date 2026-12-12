@@ -119,7 +119,8 @@ class UnitVocalizer:
 
     @functools.cached_property
     def decoder(self) -> SpeechDecoderModel:
-        return load_pretrained(SpeechDecoderModel, self.decoder_model_path).to(self.device).eval()
+        decoder = load_pretrained(SpeechDecoderModel, self.decoder_model_path, ema=self.config.speech_decoder_ema)
+        return decoder.to(self.device).eval()
 
     @functools.cached_property
     def vocoder(self) -> MelVocoder:
@@ -128,7 +129,8 @@ class UnitVocalizer:
                 model_path=self.vocoder_model_path,
                 steps=self.config.vocoder_steps,
                 seed=self.config.seed,
-                sway_coefficient=None,
+                sway_coefficient=self.config.vocoder_sway_coefficient,
+                ema=self.config.vocoder_ema,
             ),
             self.device,
         )

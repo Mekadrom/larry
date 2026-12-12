@@ -1,0 +1,2 @@
+trainer:
+  ema_decay: 0.9998

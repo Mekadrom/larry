@@ -195,10 +195,14 @@ def test_the_gan_overlays_configure_a_late_least_squares_gan() -> None:
     assert definition.model.discriminator.rows == 23
     discriminator = definition.model.discriminator
     assert (discriminator.fake_source, discriminator.sampling_steps, discriminator.gradient_steps) == (
-        "sampled", [8, 16, 32], 2,
+        "sampled", [32], 2,
     )
+    criterion = definition.trainer.criterion
+    assert (criterion.adversarial_weight, criterion.feature_matching_weight) == (0.1, 0.015)
+    assert criterion.feature_matching_normalization == "real_magnitude"
     assert (definition.trainer.clips_per_batch, definition.trainer.gradient_accumulation) == (47, 11)
     assert load_training("larry-vocoder").model.discriminator is None
+    assert load_training("larry-vocoder+ema").trainer.ema_decay == 0.9998
 
     overlays = CONFIG_ROOT / "training/common/overlays"
     assert yaml.safe_load((overlays / "gan_hinge.yaml").read_text()) == {"trainer": {"criterion": {"gan_loss": "hinge"}}}

@@ -19,3 +19,4 @@ class PretrainedVocoderConfig(Config):
     steps: int = 32
     sway_coefficient: float | None = -1.0
     seed: int = 0
+    ema: bool = False

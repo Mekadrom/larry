@@ -43,7 +43,8 @@ class VizCallback(callbacks.TrainingCallback, ABC):
         """
         completed = step + 1
         if completed % self.viz_steps == 0:
-            self.viz(completed)
+            with self.trainer.ema_weights(self.trainer.config.ema_viz):
+                self.viz(completed)
 
     @abstractmethod
     def viz(self, step: int) -> None:

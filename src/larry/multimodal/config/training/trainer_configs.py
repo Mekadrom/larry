@@ -20,8 +20,11 @@ class MultimodalVizConfig(Config):
     seed: int = 0
     # speech decoder and vocoder checkpoints turn units into audio; without them voice is judged on units alone
     speech_decoder_model_path: str | None = None
+    speech_decoder_ema: bool = False
     vocoder_model_path: str | None = None
-    vocoder_steps: int = 16
+    vocoder_ema: bool = False
+    vocoder_steps: int = 32
+    vocoder_sway_coefficient: float | None = -1.0
 
 
 @dataclasses.dataclass(kw_only=True)

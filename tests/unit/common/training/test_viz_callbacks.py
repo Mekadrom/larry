@@ -1,3 +1,5 @@
+import contextlib
+from types import SimpleNamespace
 from typing import Any
 
 import torch
@@ -8,6 +10,9 @@ from larry.common.training.viz_callbacks import VizCallback
 class RecordingViz(VizCallback):
     def __init__(self, viz_steps: int) -> None:
         self.viz_steps = viz_steps
+        self.trainer = SimpleNamespace(
+            config=SimpleNamespace(ema_viz=True), ema_weights=lambda enabled=True: contextlib.nullcontext()
+        )
         self.steps: list[int] = []
 
     def viz(self, step: int) -> None:

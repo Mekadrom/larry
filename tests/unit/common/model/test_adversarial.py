@@ -129,6 +129,35 @@ def test_feature_matching_compares_generator_features_with_detached_real_ones() 
     assert real.grad is None and generator.grad is not None
 
 
+def _scaled_features(scale: float) -> AdversarialOutput:
+    real = torch.tensor([[1.0, 3.0], [2.0, 2.0]])
+    generator = torch.tensor([[2.0, 3.0], [2.0, 4.0]])
+    side = lambda x: DiscriminatorOutput(logits=[x], features=[[x * scale, x * scale * 10]])  # noqa: E731
+    return AdversarialOutput(real=side(real), fake=side(real), generator=side(generator))
+
+
+def test_normalised_feature_matching_divides_each_layer_by_the_real_features_magnitude_per_row() -> None:
+    loss = AdversarialLoss(AdversarialCriterionConfig(feature_matching_normalization="real_magnitude"))
+
+    values = loss.feature_matching_values(_scaled_features(1.0))
+
+    assert values.tolist() == pytest.approx([0.5 / 2.0, 1.0 / 2.0])
+
+
+def test_normalised_feature_matching_ignores_the_discriminators_feature_scale_and_raw_does_not() -> None:
+    normalised = AdversarialLoss(AdversarialCriterionConfig(feature_matching_normalization="real_magnitude"))
+    raw = AdversarialLoss(AdversarialCriterionConfig())
+
+    small, large = _scaled_features(1.0), _scaled_features(5.0)
+
+    assert normalised.feature_matching_values(large).tolist() == pytest.approx(
+        normalised.feature_matching_values(small).tolist()
+    )
+    assert raw.feature_matching_values(large).tolist() == pytest.approx(
+        (5 * raw.feature_matching_values(small)).tolist()
+    )
+
+
 @pytest.mark.parametrize(("step", "weight"), [(None, 0.4), (9, 0.0), (10, 0.1), (13, 0.4), (100, 0.4)])
 def test_the_generator_weight_starts_late_and_ramps_up(step: int | None, weight: float) -> None:
     config = AdversarialCriterionConfig(adversarial_weight=0.4, adversarial_start_step=10, adversarial_warmup_steps=4)
