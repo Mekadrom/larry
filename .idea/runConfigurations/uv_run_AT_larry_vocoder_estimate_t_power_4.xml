@@ -8,7 +8,7 @@
       <env name="PYTHONUNBUFFERED" value="1" />
       <env name="MPLBACKEND" value="Agg" />
       <env name="HF_DATASETS_CACHE" value="~/.cache/huggingface/datasets" />
-      <env name="CUDA_VISIBLE_DEVICES" value="1,2" />
+      <env name="CUDA_VISIBLE_DEVICES" value="0,1" />
     </envs>
     <option name="SDK_HOME" value="$PROJECT_DIR$/.venv/bin/python" />
     <option name="SDK_NAME" value="uv (larry)" />

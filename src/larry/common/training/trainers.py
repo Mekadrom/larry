@@ -608,12 +608,19 @@ D: Dataset = Dataset,
 
     def evaluate(self) -> torch.Tensor:
         """Evaluates the trained weights, then the ema weights under ``eval_ema`` when the run keeps an ema."""
+        self.release_cached_memory()
         loss = self.evaluate_weights("eval")
         if self.ema is not None and self.config.ema_eval:
             with self.ema_weights():
                 self.evaluate_weights("eval_ema")
 
         return loss
+
+    @staticmethod
+    def release_cached_memory() -> None:
+        """Hands cached blocks back to the driver, which libraries such as cuFFT allocate from directly."""
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     @torch.no_grad()
     def evaluate_weights(self, split: str) -> torch.Tensor:

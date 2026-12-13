@@ -176,3 +176,15 @@ def test_viz_sees_the_average_when_asked_and_training_keeps_its_own_weights(tmp_
     (weight, shadow), = trainer.recording_viz.seen
     assert (weight == shadow) is ema_viz
     assert float(trainer.unwrapped_model.linear.weight) != shadow
+
+
+def test_eval_releases_cached_gpu_memory_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    trainer = toy_trainer(ToyTrainer, RecordingMetrics(str(tmp_path)), max_steps=1)
+    calls: list[str] = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append("empty_cache"))
+    monkeypatch.setattr(trainer, "evaluate_weights", lambda split: calls.append(split) or torch.tensor(0.0))
+
+    trainer.evaluate()
+
+    assert calls == ["empty_cache", "eval"]
