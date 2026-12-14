@@ -17,7 +17,7 @@ pipeline:
       audio: audio_no_decode
   encode:
     type: LarrySpeechEncoderUnitIdExtractingMapperConfig
-    speech_encoder_checkpoint_path: /home/zadar/.cache/larry/models/voice/larry-speech-encoder/
+    speech_encoder_checkpoint_path: /home/zadar/.cache/larry/models/voice/larry-speech-encoder/v1/
   extract_world:
     type: WorldFeatureExtractingMapperConfig
     audio_column: audio

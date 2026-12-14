@@ -38,7 +38,7 @@ model:
 trainer:
   type: LarryMultimodalTrainerConfig
   processor_model_path: /home/zadar/.cache/larry/processors/multimodal/larry-multimodal/
-  speech_encoder_model_path: /home/zadar/.cache/larry/models/voice/larry-speech-encoder/
+  speech_encoder_model_path: /home/zadar/.cache/larry/models/voice/larry-speech-encoder/v1/
   text_vocab_size: 16384
   voice_units_per_position: 1
   lr: 0.0005
