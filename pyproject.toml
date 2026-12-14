@@ -35,6 +35,7 @@ dependencies = [
     "pyworld>=0.3.5",
     "datadiligence>=0.1.7",
     "pystoi>=0.4.1",
+    "safetensors>=0.8.0",
 ]
 
 [[tool.uv.index]]
@@ -111,3 +112,5 @@ tokenizer-training = "larry.common.training.tokenizer_training:main"
 speaker-mapping = "larry.voice.data.preprocessing.speaker_mapping:main"
 # uv run provenance-graph --help
 provenance-graph = "larry.common.data.provenance_graph:main"
+# uv run avg-checkpoints --help
+avg-checkpoints = "larry.common.utils.avg_checkpoints:main"

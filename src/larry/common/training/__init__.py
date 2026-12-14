@@ -16,8 +16,7 @@ def main() -> None:
     """Main entrypoint for training models."""
     argparser = argparse.ArgumentParser(
         prog="training",
-        description="Super entrypoint for all dataset preprocessing; delegates to implementations of Preprocessor "
-                    "per-task.",
+        description="Super entrypoint for all training; delegates to implementations of TrainerBase per-task.",
     )
 
     ConfigValues.add_arguments(argparser)
@@ -33,7 +32,7 @@ def main() -> None:
         "--run_name",
         type=Path,
         required=True,
-        help="A path specifying where to save the preprocessed dataset."
+        help="A path specifying where to save checkpoints."
     )
 
     argparser.add_argument(
