@@ -2,9 +2,11 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import datasets
+import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict, IterableDataset, IterableDatasetDict, NamedSplit, Split
 
@@ -148,12 +150,17 @@ class IndexedSourceDatasetProvider(DatasetProvider[IndexedSourceDatasetConfig]):
         if not pc.all(pc.equal(source_ids, arrow_column(index, "id"))).as_py():
             raise KeyError("index rows point at source rows with a different id")
 
-        joined = source.select(rows.to_pylist())
-        for name in index.column_names:
-            if name not in joined.column_names:
-                joined = joined.add_column(name, index[name])
+        if pc.count_distinct(rows).as_py() != len(rows):
+            raise ValueError("index rows point at the same source row more than once")
 
-        return joined
+        positions = np.full(len(source), -1, dtype=np.int64)
+        positions[rows.to_numpy()] = np.arange(len(index))
+        scatter = pa.array(positions, type=pa.int64(), mask=positions < 0)
+        for name in index.column_names:
+            if name not in source.column_names:
+                source = source.add_column(name, cast(Any, arrow_column(index, name).take(scatter)))
+
+        return source.select(rows.to_numpy())
 
     def load_dataset(self) -> DatasetDict:
         splits = {}

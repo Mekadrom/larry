@@ -53,6 +53,26 @@ def test_an_index_pointing_at_the_wrong_rows_is_rejected(tmp_path: Path) -> None
         _provider(index, source, {"train": "train"}).load_dataset()
 
 
+def test_joining_keeps_the_source_unflattened(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    index = _index(tmp_path, {"train": {"row": [3, 1], "id": ["d", "b"], "duration_s": [0.5, 1.0]}})
+
+    dataset = _provider(index, source, {"train": "train"}).load_dataset()["train"]
+
+    assert dataset._indices is not None
+    assert dataset[:] == {
+        "id": ["d", "b"], "audio": [b"3", b"1"], "text": ["three", "one"], "row": [3, 1], "duration_s": [0.5, 1.0],
+    }
+
+
+def test_an_index_repeating_a_source_row_is_rejected(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    index = _index(tmp_path, {"train": {"row": [1, 1], "id": ["b", "b"]}})
+
+    with pytest.raises(ValueError, match="more than once"):
+        _provider(index, source, {"train": "train"}).load_dataset()
+
+
 def test_an_index_without_a_source_is_used_as_is(tmp_path: Path) -> None:
     index = _index(tmp_path, {"train": {"row": [0], "id": ["a"], "audio": [b"0"]}})
 
