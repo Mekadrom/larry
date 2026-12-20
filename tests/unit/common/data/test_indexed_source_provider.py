@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from larry.common.config.data.preprocessing.dataset_configs import IndexedSourceDatasetConfig
+from larry.common.data import dataset_providers
 from larry.common.data.dataset_providers import DatasetProvider, IndexedSourceDatasetProvider
 from tests.helpers.common import write_parquet_split, write_parquet_splits
 
@@ -63,6 +64,17 @@ def test_joining_keeps_the_source_unflattened(tmp_path: Path) -> None:
     assert dataset[:] == {
         "id": ["d", "b"], "audio": [b"3", b"1"], "text": ["three", "one"], "row": [3, 1], "duration_s": [0.5, 1.0],
     }
+
+
+def test_joined_columns_are_chunked_so_slices_pickle_small(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dataset_providers, "JOIN_CHUNK_ROWS", 2)
+    source = _source(tmp_path)
+    index = _index(tmp_path, {"train": {"row": [0, 3], "id": ["a", "d"], "duration_s": [0.5, 1.0]}})
+
+    dataset = _provider(index, source, {"train": "train"}).load_dataset()["train"]
+
+    assert [len(chunk) for chunk in dataset.data.column("duration_s").chunks] == [2, 2]
+    assert dataset["duration_s"][:] == [0.5, 1.0]
 
 
 def test_an_index_repeating_a_source_row_is_rejected(tmp_path: Path) -> None:

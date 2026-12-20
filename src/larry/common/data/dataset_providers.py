@@ -125,6 +125,9 @@ class HuggingFaceDatasetProvider[C: DatasetConfig = DatasetConfig](DatasetProvid
         return datasets.load_dataset(**kwargs, streaming=False)
 
 
+JOIN_CHUNK_ROWS = 4096
+
+
 class IndexedSourceDatasetProvider(DatasetProvider[IndexedSourceDatasetConfig]):
     """Joins each configured index split to the source rows it points to."""
 
@@ -158,7 +161,12 @@ class IndexedSourceDatasetProvider(DatasetProvider[IndexedSourceDatasetConfig]):
         scatter = pa.array(positions, type=pa.int64(), mask=positions < 0)
         for name in index.column_names:
             if name not in source.column_names:
-                source = source.add_column(name, cast(Any, arrow_column(index, name).take(scatter)))
+                column = arrow_column(index, name).combine_chunks()
+                chunks = [
+                    column.take(scatter.slice(start, JOIN_CHUNK_ROWS))
+                    for start in range(0, len(source), JOIN_CHUNK_ROWS)
+                ]
+                source = source.add_column(name, cast(Any, pa.chunked_array(chunks, type=column.type)))
 
         return source.select(rows.to_numpy())
 
