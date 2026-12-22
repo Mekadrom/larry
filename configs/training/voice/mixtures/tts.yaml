@@ -1,7 +1,7 @@
 trainer:
   mixture_config:
     sample_rate: 16000
-    max_batch_seconds: 900
+    max_batch_seconds: 450
     pool_size: 30000
     train_sources:
       scotus:
