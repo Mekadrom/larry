@@ -64,20 +64,27 @@ class SpeakerLatentEmbeddings(nn.Module):
 
         return torch.where(known, mu, self.prior_samples(speaker_seeds, len(speaker_ids), mu))
 
-    @staticmethod
-    def prior_samples(speaker_seeds: torch.Tensor | None, n: int, like: torch.Tensor) -> torch.Tensor:
-        if speaker_seeds is None:
-            return torch.randn(n, like.shape[-1], device=like.device, dtype=like.dtype)
+    @torch.no_grad()
+    def fitted_prior(self) -> tuple[torch.Tensor, torch.Tensor]:
+        mu = self.mean_embedding.weight.float()
+        variance = self.logvar_embedding.weight.float().exp().mean(dim=0)
+        if mu.shape[0] > 1:
+            variance = variance + mu.var(dim=0)
 
-        return torch.stack([
-            torch.randn(
-                like.shape[-1],
-                generator=torch.Generator(device=like.device).manual_seed(seed),
-                device=like.device,
-                dtype=like.dtype,
-            )
-            for seed in speaker_seeds.tolist()
-        ])
+        return mu.mean(dim=0), variance.sqrt()
+
+    def prior_samples(self, speaker_seeds: torch.Tensor | None, n: int, like: torch.Tensor) -> torch.Tensor:
+        mean, std = self.fitted_prior()
+        if speaker_seeds is None:
+            eps = torch.randn(n, like.shape[-1], device=like.device)
+        else:
+            eps = torch.stack([
+                torch.randn(like.shape[-1], generator=torch.Generator(device=like.device).manual_seed(seed),
+                            device=like.device)
+                for seed in speaker_seeds.tolist()
+            ])
+
+        return (mean + std * eps).to(like.dtype)
 
     @staticmethod
     def _reparameterize(mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:

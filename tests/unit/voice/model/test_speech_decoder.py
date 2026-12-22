@@ -1,3 +1,4 @@
+import math
 from typing import Any
 
 import pytest
@@ -248,7 +249,6 @@ def test_unseen_speakers_draw_a_prior_sample_fixed_by_their_seed_and_add_no_kl()
     assert torch.equal(z[0], model.speaker_embedding.mean_embedding.weight[1])
     assert torch.equal(z[1], z[2])
     assert not torch.equal(z[1], z[3])
-    assert z[1].std().item() > 0.3
     assert not mu[1:].any() and not logvar[1:].any()
     assert torch.equal(model.speaker_embedding.means(ids, seeds), z)
 
@@ -273,3 +273,21 @@ def test_speaker_posteriors_start_narrow() -> None:
     model = tiny_speech_decoder(speaker_logvar_init=-6.0)
 
     assert torch.all(model.speaker_embedding.logvar_embedding.weight == -6.0)
+
+
+def test_unseen_speakers_are_drawn_from_a_gaussian_fitted_to_the_training_speakers() -> None:
+    model = tiny_speech_decoder(n_speakers=4, speaker_dim=2).eval()
+    embedding = model.speaker_embedding
+    with torch.no_grad():
+        embedding.mean_embedding.weight.copy_(torch.tensor([[10.0, 0.0], [12.0, 0.0], [10.0, 0.0], [12.0, 0.0]]))
+        embedding.logvar_embedding.weight.fill_(math.log(0.25))
+
+    mean, std = embedding.fitted_prior()
+    samples = embedding.means(
+        torch.full((4000,), UNSEEN_SPEAKER_ID), torch.arange(4000),
+    )
+
+    assert torch.allclose(mean, torch.tensor([11.0, 0.0]))
+    assert torch.allclose(std, torch.tensor([(4 / 3 + 0.25) ** 0.5, 0.5]))
+    assert torch.allclose(samples.mean(dim=0), mean, atol=0.1)
+    assert torch.allclose(samples.std(dim=0), std, rtol=0.05)
