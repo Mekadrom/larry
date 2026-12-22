@@ -2,7 +2,7 @@ training:
   metrics_backend: tensorboard
 model:
   type: SpeechDecoderModelConfig
-  n_speakers: 53440
+  n_speakers: 50276
   d_model: 1024
   speaker_dim: 192
   n_encoder_layers: 4
