@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace
 from typing import Any
 
@@ -123,7 +124,7 @@ def test_viz_renders_true_flat_and_no_f0_versions_when_the_data_has_f0() -> None
 
     callback.viz(10)
 
-    assert {f"viz/{name}/mel_l1" for name in ("true_f0", "no_f0", "flat_f0")} <= set(metrics.scalars)
+    assert {f"viz/{name}/mel_l1" for name in ("true_f0", "true_contour", "no_f0", "flat_f0")} <= set(metrics.scalars)
     assert "viz/2/b/flat_f0/comparison" in metrics.figures
     assert all(torch.isfinite(torch.tensor(v)) for v in metrics.scalars.values())
 
@@ -145,7 +146,7 @@ def test_viz_vocalizes_each_variant_and_logs_the_real_audio_once() -> None:
     metrics.audio.clear()
     callback.viz(20)
 
-    variants = ("true_f0", "no_f0", "flat_f0")
+    variants = ("true_f0", "true_contour", "no_f0", "flat_f0")
     logged_once = (*variants, "original", "vocoded")
     assert {f"viz/{i}/{s}/{v}/audio" for i, s in ((0, "a"), (2, "b")) for v in logged_once} <= first
     assert set(metrics.audio) == {f"viz/{i}/{s}/{v}/audio" for i, s in ((0, "a"), (1, "a"), (2, "b")) for v in variants}
@@ -159,13 +160,27 @@ def test_viz_scores_each_variant_against_the_vocoded_real_mels() -> None:
     after_first = len(recognizer.batches)
     callback.viz(20)
 
-    assert len(recognizer.batches) - after_first == 3 * 2
+    assert len(recognizer.batches) - after_first == 4 * 2
     assert metrics.scalars["viz/intelligibility/echo/wer_original"] == 0
-    for name in ("vocoded", "true_f0", "no_f0", "flat_f0"):
+    for name in ("vocoded", "true_f0", "true_contour", "no_f0", "flat_f0"):
         assert f"viz/intelligibility/echo/wer_{name}/b" in metrics.scalars
-    for name in ("original", "true_f0", "no_f0", "flat_f0"):
+    for name in ("original", "true_f0", "true_contour", "no_f0", "flat_f0"):
         assert f"viz/intelligibility/echo/cer_gap_{name}" in metrics.scalars
     assert "viz/intelligibility/echo/wer_gap_vocoded" not in metrics.scalars
+
+
+def test_true_f0_viz_keeps_the_clips_own_pitch_while_true_contour_uses_the_predicted_range() -> None:
+    trainer, _ = _trainer(with_f0=True)
+    callback = SpeechDecoderVizCallback(trainer, viz_steps=10, generation_steps=2)
+    batch = _eval_batch(trainer)
+    f0 = batch["f0"]
+    f0[0] = torch.where(f0[0] > 0, torch.full_like(f0[0], 240.0), f0[0])
+
+    variants = callback.prosody_variants(batch, torch.device("cpu"))
+
+    assert variants["true_f0"]["log_f0_mean"][0].item() == pytest.approx(math.log(240.0))
+    assert "log_f0_mean" not in variants["true_contour"]
+    assert torch.equal(variants["true_contour"]["f0"], variants["true_f0"]["f0"])
 
 
 def test_viz_without_a_vocoder_cannot_score_intelligibility() -> None:

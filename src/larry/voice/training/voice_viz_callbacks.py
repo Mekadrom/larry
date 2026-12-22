@@ -18,6 +18,7 @@ from larry.voice.evaluation.reference_metrics import ReferenceMetrics
 from larry.voice.evaluation.vocoding import MelVocoder
 from larry.voice.features.excitation import ExcitationAnalyzer
 from larry.voice.features.world import WorldAnalyzer
+from larry.voice.model.prosody import F0Statistics
 from larry.voice.model.speech_decoder import SpeechDecoderGeneration, SpeechDecoderModel
 from larry.voice.model.speech_encoder import SpeechEncoderModel, SpeechEncoderPreBottleneck
 from larry.voice.model.vocoder import LarryVocoder, LarryVocoderGeneration
@@ -323,10 +324,17 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
 
         f0 = batch["f0"].to(device)
         aperiodicity = batch["aperiodicity"].to(device) if "aperiodicity" in batch else None
+        stats = F0Statistics.from_f0(f0.float(), f0 > 0)
         flat = torch.where(f0 > 0, torch.full_like(f0, self.flat_f0_hz), torch.zeros_like(f0))
         flat_mean = torch.full((f0.shape[0],), math.log(self.flat_f0_hz), device=device)
         return {
-            "true_f0": {"f0": f0, "aperiodicity": aperiodicity},
+            "true_f0": {
+                "f0": f0,
+                "aperiodicity": aperiodicity,
+                "log_f0_mean": stats.log_f0_mean,
+                "log_f0_spread": stats.log_f0_spread,
+            },
+            "true_contour": {"f0": f0, "aperiodicity": aperiodicity},
             "no_f0": {},
             "flat_f0": {"f0": flat, "aperiodicity": aperiodicity, "log_f0_mean": flat_mean},
         }
