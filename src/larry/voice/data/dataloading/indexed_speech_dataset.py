@@ -1,3 +1,4 @@
+import zlib
 from typing import Any
 
 import torch
@@ -8,6 +9,7 @@ from larry.common.data.dataloading.indexed_dataset import IndexedDataset
 from larry.common.data.dataloading.worker_random import WorkerRandom
 from larry.voice.config.data.voice_data_configs import ASRSourceConfig, SpeechSourceConfig, TTSSourceConfig
 from larry.voice.data.preprocessing.speaker_mapping import SpeakerMapping
+from larry.voice.model.speech_decoder import UNSEEN_SPEAKER_ID
 from larry.voice.utils import bytes_to_waveforms
 
 
@@ -100,20 +102,23 @@ class IndexedTTSDataset(IndexedSpeechDataset[TTSSourceConfig]):
             sources: list[HFDataset | None],
             sample_rate: int,
             speaker_mapping: SpeakerMapping,
+            sample_speakers: bool = False,
     ) -> None:
         super().__init__(configs, indexes, sources, sample_rate)
         self.speaker_mapping = speaker_mapping
+        self.sample_speakers = sample_speakers
 
     def format_example_dict(self, source_idx: int, entry: dict[Any, Any], data: Any) -> dict[str, Any]:
         config = self.configs[source_idx]
         col = config.speaker_id_column
 
         speaker_id_raw = entry[col] if col is not None else None
-        speaker_id = self.speaker_mapping[SpeakerMapping.key(config, speaker_id_raw)]
+        key = SpeakerMapping.key(config, speaker_id_raw)
         item = {
             "waveform": bytes_to_waveforms(data["bytes"], self.sample_rate)[0],
             "unit_ids": entry[config.unit_ids_column],
-            "speaker_id": speaker_id,
+            "speaker_id": UNSEEN_SPEAKER_ID if self.sample_speakers else self.speaker_mapping[key],
+            "speaker_seed": zlib.crc32(key.encode()),
             "source": source_idx,
         }
 

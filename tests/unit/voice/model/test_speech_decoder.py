@@ -8,7 +8,7 @@ from larry.common.model.llm import LarryConditionalEncoderBlock
 from larry.common.model.norms import AdaLayerNormZero
 from larry.voice.config.criterion.voice_criterion_configs import SpeechDecoderCriterionConfig
 from larry.voice.criteria.flow_matching import SpeechDecoderCriterion
-from larry.voice.model.speech_decoder import SpeechDecoderModel
+from larry.voice.model.speech_decoder import UNSEEN_SPEAKER_ID, SpeechDecoderModel
 from tests.helpers.voice import (
     backbone_arguments,
     speech_decoder_batch,
@@ -236,3 +236,40 @@ def test_an_eval_forward_repeats_exactly_under_a_fixed_noise_generator() -> None
     assert torch.equal(first.mask, second.mask)
     assert torch.equal(first.logits, second.logits)
     assert torch.equal(first.speaker_embeddings, first.speaker_mus)
+
+
+def test_unseen_speakers_draw_a_prior_sample_fixed_by_their_seed_and_add_no_kl() -> None:
+    model = tiny_speech_decoder().eval()
+    ids = torch.tensor([1, UNSEEN_SPEAKER_ID, UNSEEN_SPEAKER_ID, UNSEEN_SPEAKER_ID])
+    seeds = torch.tensor([0, 7, 7, 8])
+
+    z, mu, logvar = model.speaker_embedding(ids, seeds)
+
+    assert torch.equal(z[0], model.speaker_embedding.mean_embedding.weight[1])
+    assert torch.equal(z[1], z[2])
+    assert not torch.equal(z[1], z[3])
+    assert z[1].std().item() > 0.3
+    assert not mu[1:].any() and not logvar[1:].any()
+    assert torch.equal(model.speaker_embedding.means(ids, seeds), z)
+
+
+def test_generation_for_unseen_speakers_repeats_across_calls() -> None:
+    model = tiny_speech_decoder().eval()
+    batch = speech_decoder_batch()
+    ids = torch.full_like(batch["speaker_ids"], UNSEEN_SPEAKER_ID)
+
+    def generate() -> torch.Tensor:
+        return model.generate(
+            batch["unit_ids"], batch["unit_id_lengths"], ids, steps=2,
+            generator=torch.Generator().manual_seed(0), speaker_seeds=torch.tensor([3, 4]),
+        ).mels
+
+    first = generate()
+    assert torch.isfinite(first).all()
+    assert torch.equal(first, generate())
+
+
+def test_speaker_posteriors_start_narrow() -> None:
+    model = tiny_speech_decoder(speaker_logvar_init=-6.0)
+
+    assert torch.all(model.speaker_embedding.logvar_embedding.weight == -6.0)

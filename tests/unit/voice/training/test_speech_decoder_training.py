@@ -12,6 +12,7 @@ from larry.voice.criteria.flow_matching import SpeechDecoderCriterion
 from larry.voice.data.dataloading.indexed_speech_dataset import IndexedTTSDataset
 from larry.voice.data.preprocessing.speaker_mapping import SpeakerMapping
 from larry.voice.evaluation.vocoding import MelVocoder
+from larry.voice.model.speech_decoder import UNSEEN_SPEAKER_ID
 from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.training.voice_trainers import SpeechDecoderTrainer
 from larry.voice.training.voice_viz_callbacks import SpeechDecoderVizCallback
@@ -181,6 +182,20 @@ def test_true_f0_viz_keeps_the_clips_own_pitch_while_true_contour_uses_the_predi
     assert variants["true_f0"]["log_f0_mean"][0].item() == pytest.approx(math.log(240.0))
     assert "log_f0_mean" not in variants["true_contour"]
     assert torch.equal(variants["true_contour"]["f0"], variants["true_f0"]["f0"])
+
+
+def test_eval_datasets_sample_every_speaker_with_a_seed_per_speaker() -> None:
+    configs = source_configs(TTSSourceConfig)
+    dataset = IndexedTTSDataset(
+        configs, [_source("a", [1.2, 0.6, 0.9]), _source("b", [0.9])], [None, None], 16_000, SpeakerMapping(),
+        sample_speakers=True,
+    )
+
+    items = [dataset[k] for k in range(len(dataset))]
+
+    assert {item["speaker_id"] for item in items} == {UNSEEN_SPEAKER_ID}
+    assert items[0]["speaker_seed"] == items[2]["speaker_seed"] != items[1]["speaker_seed"]
+    assert items[3]["speaker_seed"] not in {items[0]["speaker_seed"], items[1]["speaker_seed"]}
 
 
 def test_viz_without_a_vocoder_cannot_score_intelligibility() -> None:

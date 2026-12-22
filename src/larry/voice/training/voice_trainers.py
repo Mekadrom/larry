@@ -354,6 +354,7 @@ class SpeechDecoderTrainer(
             sources,
             self.mixture.sample_rate,
             self.speaker_mapping,
+            sample_speakers=is_eval,
         )
 
     def make_collate_fn(self) -> Callable[..., dict[str, Any]] | None:
@@ -394,6 +395,7 @@ class SpeechDecoderTrainer(
             f0=batch.get("f0"),
             aperiodicity=batch.get("aperiodicity"),
             use_true_f0=use_true_f0,
+            speaker_seeds=batch.get("speaker_seeds"),
         )
 
     def criterion_kwargs(self, batch: Mapping[str, Any]) -> dict[str, Any]:

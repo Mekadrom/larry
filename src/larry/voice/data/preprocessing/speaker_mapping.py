@@ -154,7 +154,4 @@ def main() -> None:
 
     output_prefix = Path(output_prefix).expanduser().resolve()
 
-    SpeakerMappingCreator(
-        mixture_config.train_sources + mixture_config.eval_sources,
-        output_prefix
-    ).run()
+    SpeakerMappingCreator(mixture_config.train_sources, output_prefix).run()

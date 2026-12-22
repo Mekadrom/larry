@@ -351,6 +351,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
                 batch["unit_id_lengths"].to(device),
                 batch["speaker_ids"].to(device),
                 steps=self.generation_steps,
+                speaker_seeds=batch["speaker_seeds"].to(device) if "speaker_seeds" in batch else None,
                 cfg_scale=self.cfg_scale,
                 generator=torch.Generator(device=device).manual_seed(self.seed),
                 sway_coefficient=self.sway_coefficient,

@@ -151,6 +151,7 @@ class SpeechDecoderCollator:
         unit_id_lengths = []
         source_ids = []
         speaker_ids = []
+        speaker_seeds = []
         for item in items:
             waveform = item["waveform"]
             waveforms.append(waveform)
@@ -162,6 +163,7 @@ class SpeechDecoderCollator:
 
             source_ids.append(item["source"])
             speaker_ids.append(item["speaker_id"])
+            speaker_seeds.append(item.get("speaker_seed", 0))
 
         batch = {
             "waveforms": pad_sequence(waveforms, batch_first=True),
@@ -170,6 +172,7 @@ class SpeechDecoderCollator:
             "unit_id_lengths": torch.tensor(unit_id_lengths),
             "source_ids": torch.tensor(source_ids, dtype=torch.long),
             "speaker_ids": torch.tensor(speaker_ids, dtype=torch.long),
+            "speaker_seeds": torch.tensor(speaker_seeds, dtype=torch.long),
         }
         for key in ("f0", "aperiodicity"):
             if all(key in item for item in items):

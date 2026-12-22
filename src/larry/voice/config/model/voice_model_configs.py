@@ -105,6 +105,7 @@ class SpeechDecoderModelConfig(
     f0_dropout_rate: float = 0.1
     f0_range_hidden_dim: int = 256
     true_f0_steps: int = 10_000
+    speaker_logvar_init: float = -6.0
 
 
 @dataclasses.dataclass(kw_only=True)

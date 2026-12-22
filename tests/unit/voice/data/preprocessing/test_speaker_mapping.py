@@ -166,7 +166,7 @@ def test_read_source_takes_speakers_from_the_source_by_row(tmp_path: Path) -> No
     assert SpeakerMappingCreator.read_source(source) == ["s1", "s3"]
 
 
-def test_main_accepts_a_decoder_training_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_maps_only_training_speakers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     index = _index(tmp_path / "v", "train", ["p1", "p2"])
     config = tmp_path / "decoder.yaml"
     config.write_text(yaml.safe_dump({
@@ -175,7 +175,10 @@ def test_main_accepts_a_decoder_training_config(tmp_path: Path, monkeypatch: pyt
             "type": "SpeechDecoderTrainerConfig",
             "max_steps": 1,
             "speaker_mapping_path": str(tmp_path / "out" / "speakers.csv"),
-            "mixture_config": {"train_sources": {"v": {"index_path": index}}},
+            "mixture_config": {
+                "train_sources": {"v": {"index_path": index}},
+                "eval_sources": {"held_out": {"index_path": _index(tmp_path / "h", "train", ["p3"])}},
+            },
         },
     }))
     monkeypatch.setattr(sys, "argv", ["speaker-mapping", "-f", str(config), "--allow_dirty"])

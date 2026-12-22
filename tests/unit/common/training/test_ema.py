@@ -140,11 +140,11 @@ def test_the_trainer_checkpoints_its_average_and_resumes_it(tmp_path: Path) -> N
     saved = load_file(str(checkpoint / EMA_WEIGHTS_FILE))
 
     assert set(saved) == {"linear.weight", "linear.bias"}
-    assert torch.equal(saved["linear.weight"], first.ema.shadow["linear.weight"])
-    assert not torch.equal(saved["linear.weight"], first.unwrapped_model.linear.weight.detach())
+    assert torch.equal(saved["linear.weight"], first.ema.shadow["linear.weight"].cpu())
+    assert not torch.equal(saved["linear.weight"], first.unwrapped_model.linear.weight.detach().cpu())
 
     resumed = resume_toy(checkpoint, tmp_path / "b", max_steps=4, save_steps=4, ema_decay=0.5, lr=0.1)
-    assert torch.equal(resumed.ema.shadow["linear.weight"], saved["linear.weight"])
+    assert torch.equal(resumed.ema.shadow["linear.weight"].cpu(), saved["linear.weight"])
 
 
 def test_resuming_without_a_saved_average_starts_it_from_the_loaded_weights(tmp_path: Path) -> None:
