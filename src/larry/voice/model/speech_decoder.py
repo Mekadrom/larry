@@ -17,6 +17,7 @@ from larry.common.model.norms import AdaLayerNorm
 from larry.common.training.training_model import GenerationOutput
 from larry.voice.config.model.voice_model_configs import SpeechDecoderModelConfig
 from larry.voice.model.prosody import F0RangePredictor, F0Statistics, HarmonicConditioning
+from larry.voice.model.speaker_encoder import SpeakerReferenceEncoder
 from larry.voice.model.voice_models import SpeechDecoderModelOutput, VoiceModel
 from larry.voice.model.voice_modules import TTSLogMelFrontend
 
@@ -25,72 +26,6 @@ from larry.voice.model.voice_modules import TTSLogMelFrontend
 class SpeechDecoderGeneration(GenerationOutput):
     mels: torch.Tensor
     mel_lengths: torch.Tensor
-
-
-UNSEEN_SPEAKER_ID = -1
-
-
-class SpeakerLatentEmbeddings(nn.Module):
-    def __init__(self, n_speakers: int, d_model: int) -> None:
-        super().__init__()
-
-        self.mean_embedding = nn.Embedding(n_speakers, d_model)
-        self.logvar_embedding = nn.Embedding(n_speakers, d_model)
-
-    def forward(
-            self, speaker_ids: torch.Tensor, speaker_seeds: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        known = (speaker_ids >= 0).unsqueeze(1)
-        lookup = speaker_ids.clamp(min=0)
-        mu = self.mean_embedding(lookup)
-        logvar = self.logvar_embedding(lookup)
-        # sampled while training; the mean at eval, so eval losses don't depend on the draw
-        z = self._reparameterize(mu, logvar) if self.training else mu
-        if bool(known.all()):
-            return z, mu, logvar
-
-        prior = self.prior_samples(speaker_seeds, len(speaker_ids), mu)
-        return (
-            torch.where(known, z, prior),
-            torch.where(known, mu, torch.zeros_like(mu)),
-            torch.where(known, logvar, torch.zeros_like(logvar)),
-        )
-
-    def means(self, speaker_ids: torch.Tensor, speaker_seeds: torch.Tensor | None = None) -> torch.Tensor:
-        known = (speaker_ids >= 0).unsqueeze(1)
-        mu = self.mean_embedding(speaker_ids.clamp(min=0))
-        if bool(known.all()):
-            return mu
-
-        return torch.where(known, mu, self.prior_samples(speaker_seeds, len(speaker_ids), mu))
-
-    @torch.no_grad()
-    def fitted_prior(self) -> tuple[torch.Tensor, torch.Tensor]:
-        mu = self.mean_embedding.weight.float()
-        variance = self.logvar_embedding.weight.float().exp().mean(dim=0)
-        if mu.shape[0] > 1:
-            variance = variance + mu.var(dim=0)
-
-        return mu.mean(dim=0), variance.sqrt()
-
-    def prior_samples(self, speaker_seeds: torch.Tensor | None, n: int, like: torch.Tensor) -> torch.Tensor:
-        mean, std = self.fitted_prior()
-        if speaker_seeds is None:
-            eps = torch.randn(n, like.shape[-1], device=like.device)
-        else:
-            eps = torch.stack([
-                torch.randn(like.shape[-1], generator=torch.Generator(device=like.device).manual_seed(seed),
-                            device=like.device)
-                for seed in speaker_seeds.tolist()
-            ])
-
-        return (mean + std * eps).to(like.dtype)
-
-    @staticmethod
-    def _reparameterize(mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return mu + eps * std
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -243,7 +178,15 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
         ConditionalFlowMatching.__init__(self, config)
 
         self.frontend = TTSLogMelFrontend(config.sample_rate, config.n_mels, config.n_fft, config.hop_length)
-        self.speaker_embedding = SpeakerLatentEmbeddings(config.n_speakers, config.speaker_dim)
+        self.speaker_encoder = SpeakerReferenceEncoder(
+            config.n_mels,
+            config.speaker_encoder_channels,
+            config.speaker_encoder_layers,
+            config.speaker_encoder_kernel_size,
+            config.speaker_dim,
+            config.speaker_logvar_init,
+            config.speaker_prior_momentum,
+        )
         self.cfg_null_speaker_embedding = nn.Parameter(torch.zeros(config.speaker_dim))
         self.speaker_projection = nn.Linear(config.speaker_dim, config.d_model)
         self.unit_encoder = SpeechCodesUnitEmbedding(config)
@@ -274,8 +217,7 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
                 nn.init.normal_(layer.weight, std=0.02)
 
         initializer.scale_residuals(self.unit_encoder.blocks, len(self.unit_encoder.blocks))
-        # posteriors start at unit variance, matching the KL prior
-        nn.init.constant_(self.speaker_embedding.logvar_embedding.weight, self.config.speaker_logvar_init)
+        self.speaker_encoder.reset_parameters()
         nn.init.zeros_(self.backbone.out.weight)
         nn.init.zeros_(self.backbone.out.bias)
         if self.f0_range is not None:
@@ -352,13 +294,25 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
         features = self.harmonics(contour, voiced, log_f0, aperiodicity, f0_offset)
         return features * frame_mask.unsqueeze(1).to(features.dtype), log_f0
 
+    def encode_speakers(
+            self, reference_waveforms: torch.Tensor, reference_lengths: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mels, mel_lengths = self.frontend(reference_waveforms, reference_lengths)
+        return self.speaker_encoder(self.normalize(mels), mel_lengths)
+
+    def speaker_vectors(self, reference_waveforms: torch.Tensor, reference_lengths: torch.Tensor) -> torch.Tensor:
+        return self.encode_speakers(reference_waveforms, reference_lengths)[0]
+
+    def sample_speakers(
+            self, n: int, seeds: torch.Tensor | None = None, generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        return self.speaker_encoder.sample(n, seeds, generator)
+
     def speaker_conditions(
-            self, speaker_ids: torch.Tensor | None, batch_size: int, speaker_seeds: torch.Tensor | None = None,
+            self, speaker_vectors: torch.Tensor | None, batch_size: int,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         null_embedding = self.cfg_null_speaker_embedding.expand(batch_size, -1)
-        speaker_vectors = (
-            null_embedding if speaker_ids is None else self.speaker_embedding.means(speaker_ids, speaker_seeds)
-        )
+        speaker_vectors = null_embedding if speaker_vectors is None else speaker_vectors.to(null_embedding.dtype)
         return speaker_vectors, self.speaker_projection(speaker_vectors), self.speaker_projection(null_embedding)
 
     def pitch_range(
@@ -376,7 +330,7 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
 
     def stream(
             self,
-            speaker_ids: torch.Tensor | None,
+            speaker_vectors: torch.Tensor | None,
             batch_size: int,
             steps: int,
             chunk_units: int,
@@ -387,7 +341,7 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
             log_f0_spread: torch.Tensor | None = None,
     ) -> SpeechDecoderStream:
         return SpeechDecoderStream(
-            self, speaker_ids, batch_size, steps, chunk_units, cfg_scale, generator, sway_coefficient, log_f0_mean,
+            self, speaker_vectors, batch_size, steps, chunk_units, cfg_scale, generator, sway_coefficient, log_f0_mean,
             log_f0_spread,
         )
 
@@ -412,15 +366,16 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
             self,
             unit_ids: torch.Tensor,
             unit_id_lengths: torch.Tensor,
-            speaker_ids: torch.Tensor,
             waveforms: torch.Tensor,
             waveform_lengths: torch.Tensor,
+            reference_waveforms: torch.Tensor,
+            reference_lengths: torch.Tensor,
             f0: torch.Tensor | None = None,
             aperiodicity: torch.Tensor | None = None,
             use_true_f0: bool = False,
-            speaker_seeds: torch.Tensor | None = None,
     ) -> SpeechDecoderModelOutput:
-        speaker_embs, mu, logvar = self.speaker_embedding(speaker_ids, speaker_seeds)
+        mu, logvar = self.encode_speakers(reference_waveforms, reference_lengths)
+        speaker_embs = mu + torch.randn_like(mu) * (0.5 * logvar).exp() if self.training else mu
         drop = torch.zeros(speaker_embs.shape[0], 1, dtype=torch.bool, device=speaker_embs.device)
         if self.training and self.config.cfg_dropout_rate > 0.0:
             drop = torch.rand(speaker_embs.shape[0], 1, device=speaker_embs.device) < self.config.cfg_dropout_rate
@@ -484,7 +439,7 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
             self,
             unit_ids: torch.Tensor,
             unit_id_lengths: torch.Tensor,
-            speaker_ids: torch.Tensor | None,
+            speaker_vectors: torch.Tensor | None,
             steps: int,
             cfg_scale: float = 1.0,
             generator: torch.Generator | None = None,
@@ -499,7 +454,6 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
             contour: torch.Tensor | None = None,
             voiced: torch.Tensor | None = None,
             noise: torch.Tensor | None = None,
-            speaker_seeds: torch.Tensor | None = None,
     ) -> SpeechDecoderGeneration:
         if prompt_mels is not None and not self.config.infill_enabled:
             raise ValueError("prompt_mels requires a model trained with infill_enabled")
@@ -510,9 +464,7 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
         mask = make_non_pad_mask(lengths, frames).to(unit_cond.dtype)
         attention_mask = self.mel_attention_mask(mask, chunk_units)
 
-        speaker_vectors, speaker_cond, null_cond = self.speaker_conditions(
-            speaker_ids, unit_ids.shape[0], speaker_seeds
-        )
+        speaker_vectors, speaker_cond, null_cond = self.speaker_conditions(speaker_vectors, unit_ids.shape[0])
 
         prosody = None
         if self.f0_range is not None:
@@ -565,7 +517,7 @@ class SpeechDecoderStream:
     def __init__(
             self,
             model: SpeechDecoderModel,
-            speaker_ids: torch.Tensor | None,
+            speaker_vectors: torch.Tensor | None,
             batch_size: int,
             steps: int,
             chunk_units: int,
@@ -582,7 +534,7 @@ class SpeechDecoderStream:
         self.generator = generator
         self.device = model.cfg_null_speaker_embedding.device
         with torch.inference_mode():
-            speaker_vectors, speaker_cond, null_cond = model.speaker_conditions(speaker_ids, batch_size)
+            speaker_vectors, speaker_cond, null_cond = model.speaker_conditions(speaker_vectors, batch_size)
             self.speaker_cond = speaker_cond if cfg_scale == 1.0 else torch.cat([speaker_cond, null_cond])
             self.log_f0_mean = self.log_f0_spread = None
             if model.f0_range is not None:

@@ -95,8 +95,9 @@ def saved_speech_encoder(path: Path, monkeypatch: pytest.MonkeyPatch, config: Sp
 
 def tiny_speech_decoder_config(**overrides: object) -> SpeechDecoderModelConfig:
     return SpeechDecoderModelConfig(**{
-        "n_speakers": 3,
         "d_model": 64,
+        "speaker_encoder_channels": 16,
+        "speaker_encoder_layers": 1,
         "n_heads": 4,
         "n_query_groups": 4,
         "rotary_embedding_dim": 16,
@@ -120,10 +121,15 @@ def speech_decoder_batch() -> dict[str, torch.Tensor]:
     return {
         "unit_ids": torch.randint(0, 81, (2, 25), generator=generator),
         "unit_id_lengths": torch.tensor([25, 18]),
-        "speaker_ids": torch.tensor([0, 2]),
         "waveforms": torch.randn(2, 16_000, generator=generator) * 0.1,
         "waveform_lengths": torch.tensor([16_000, 11_000]),
+        "reference_waveforms": torch.randn(2, 12_000, generator=generator) * 0.1,
+        "reference_lengths": torch.tensor([12_000, 8_000]),
     }
+
+
+def speech_decoder_speakers(model: SpeechDecoderModel, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    return model.speaker_vectors(batch["reference_waveforms"], batch["reference_lengths"])
 
 
 def tiny_vocoder(**overrides: Any) -> LarryVocoder:

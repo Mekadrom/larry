@@ -6,6 +6,7 @@ from larry.voice.model.vocoder import LarryVocoder
 from tests.helpers.voice import (
     TINY_VOCODER,
     speech_decoder_batch,
+    speech_decoder_speakers,
     tiny_speech_decoder,
     tiny_vocoder,
     with_active_output,
@@ -36,7 +37,7 @@ def _prosody(frames: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 def test_streamed_mels_match_offline_chunked_generation(overrides: dict[str, object], cfg_scale: float) -> None:
     model = _active_decoder(**overrides)
     batch = speech_decoder_batch()
-    unit_ids, speakers = batch["unit_ids"][:1], batch["speaker_ids"][:1]
+    unit_ids, speakers = batch["unit_ids"][:1], speech_decoder_speakers(model, batch)[:1]
     frames = unit_ids.shape[1] * UPSAMPLE
     contour, voiced, aperiodicity = _prosody(frames)
     noise = torch.randn(1, 80, frames, generator=torch.Generator().manual_seed(1))
@@ -77,7 +78,7 @@ def test_streams_reject_oversized_chunks_and_pushes_after_a_short_one() -> None:
 def test_a_flat_contour_matches_a_flat_f0_track() -> None:
     model = _active_decoder()
     batch = speech_decoder_batch()
-    unit_ids, lengths, speakers = batch["unit_ids"][:1], torch.tensor([25]), batch["speaker_ids"][:1]
+    unit_ids, lengths, speakers = batch["unit_ids"][:1], torch.tensor([25]), speech_decoder_speakers(model, batch)[:1]
     frames = 25 * UPSAMPLE
     _, voiced, aperiodicity = _prosody(frames)
     flat_f0 = 165.0 * voiced

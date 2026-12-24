@@ -170,7 +170,7 @@ def test_main_maps_only_training_speakers(tmp_path: Path, monkeypatch: pytest.Mo
     index = _index(tmp_path / "v", "train", ["p1", "p2"])
     config = tmp_path / "decoder.yaml"
     config.write_text(yaml.safe_dump({
-        "model": {"type": "SpeechDecoderModelConfig", "n_speakers": 2},
+        "model": {"type": "SpeechDecoderModelConfig"},
         "trainer": {
             "type": "SpeechDecoderTrainerConfig",
             "max_steps": 1,

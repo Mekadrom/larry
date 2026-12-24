@@ -345,13 +345,13 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             batch: dict[str, Any],
             device: torch.device,
     ) -> dict[str, SpeechDecoderGeneration]:
+        speakers = decoder.speaker_vectors(batch["reference_waveforms"].to(device), batch["reference_lengths"].to(device))
         return {
             name: decoder.generate(
                 batch["unit_ids"].to(device),
                 batch["unit_id_lengths"].to(device),
-                batch["speaker_ids"].to(device),
+                speakers,
                 steps=self.generation_steps,
-                speaker_seeds=batch["speaker_seeds"].to(device) if "speaker_seeds" in batch else None,
                 cfg_scale=self.cfg_scale,
                 generator=torch.Generator(device=device).manual_seed(self.seed),
                 sway_coefficient=self.sway_coefficient,

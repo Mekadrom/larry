@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from larry.voice.model.prosody import F0RangePredictor, F0Statistics, HarmonicConditioning
-from tests.helpers.voice import backbone_arguments, speech_decoder_batch, tiny_speech_decoder
+from tests.helpers.voice import backbone_arguments, speech_decoder_batch, speech_decoder_speakers, tiny_speech_decoder
 
 
 def _f0(frames: int = 40) -> torch.Tensor:
@@ -140,7 +140,7 @@ def test_flat_generation_uses_the_requested_pitch() -> None:
     seen = backbone_arguments(model, 6)
 
     out = model.generate(
-        batch["unit_ids"], batch["unit_id_lengths"], batch["speaker_ids"], steps=2,
+        batch["unit_ids"], batch["unit_id_lengths"], speech_decoder_speakers(model, batch), steps=2,
         f0=flat, aperiodicity=batch["aperiodicity"], log_f0_mean=torch.full((2,), math.log(165.0)),
     )
 

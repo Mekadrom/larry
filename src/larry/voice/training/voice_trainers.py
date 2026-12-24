@@ -2,7 +2,6 @@ import dataclasses
 import functools
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
-from pathlib import Path
 from typing import Any, cast
 
 import torch
@@ -47,7 +46,6 @@ from larry.voice.data.dataloading.voice_dataloading import (
     SpeechDecoderCollator,
     WaveformCollator,
 )
-from larry.voice.data.preprocessing.speaker_mapping import SpeakerMapping
 from larry.voice.evaluation.transcripts import (
     error_counts,
     load_whisper_normalizer,
@@ -337,10 +335,6 @@ class SpeechDecoderTrainer(
         SpeechDecoderModelOutput,
     ]
 ):
-    @functools.cached_property
-    def speaker_mapping(self) -> SpeakerMapping:
-        return SpeakerMapping.from_csv(Path(self.config.speaker_mapping_path))
-
     def load_indexed(
             self,
             configs: list[TTSSourceConfig],
@@ -353,8 +347,10 @@ class SpeechDecoderTrainer(
             indexes,
             sources,
             self.mixture.sample_rate,
-            self.speaker_mapping,
-            sample_speakers=is_eval,
+            reference_max_seconds=self.config.reference_max_seconds,
+            random_references=not is_eval,
+            seed=self.config.seed,
+            process_index=PartialState().process_index,
         )
 
     def make_collate_fn(self) -> Callable[..., dict[str, Any]] | None:
@@ -389,13 +385,13 @@ class SpeechDecoderTrainer(
         return self.model(
             batch["unit_ids"],
             batch["unit_id_lengths"],
-            batch["speaker_ids"],
             batch["waveforms"],
             batch["waveform_lengths"],
+            batch["reference_waveforms"],
+            batch["reference_lengths"],
             f0=batch.get("f0"),
             aperiodicity=batch.get("aperiodicity"),
             use_true_f0=use_true_f0,
-            speaker_seeds=batch.get("speaker_seeds"),
         )
 
     def criterion_kwargs(self, batch: Mapping[str, Any]) -> dict[str, Any]:

@@ -182,9 +182,10 @@ class SpeechDecoderCase(BenchmarkCase[SpeechDecoderModelConfig, SpeechDecoderTra
         return {
             "unit_ids": torch.randint(0, model_config.n_units, (clips, units), generator=generator, device=device),
             "unit_id_lengths": torch.full((clips,), units, device=device),
-            "speaker_ids": torch.randint(0, model_config.n_speakers, (clips,), generator=generator, device=device),
             "waveforms": torch.randn(clips, samples, generator=generator, device=device) * 0.1,
             "waveform_lengths": torch.full((clips,), samples, device=device),
+            "reference_waveforms": torch.randn(clips, samples, generator=generator, device=device) * 0.1,
+            "reference_lengths": torch.full((clips,), samples, device=device),
         }
 
     def work(self, batch: Mapping[str, Any]) -> float:
@@ -192,8 +193,8 @@ class SpeechDecoderCase(BenchmarkCase[SpeechDecoderModelConfig, SpeechDecoderTra
 
     def loss(self, model: nn.Module, unwrapped: Any, batch: Mapping[str, Any]) -> torch.Tensor:
         output = model(
-            batch["unit_ids"], batch["unit_id_lengths"], batch["speaker_ids"], batch["waveforms"],
-            batch["waveform_lengths"],
+            batch["unit_ids"], batch["unit_id_lengths"], batch["waveforms"], batch["waveform_lengths"],
+            batch["reference_waveforms"], batch["reference_lengths"],
         )
         return weighted_total(self.criterion.loss_terms(output, step=0))
 

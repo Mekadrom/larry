@@ -34,8 +34,8 @@ def test_speech_decoder_uses_dit_style_init() -> None:
     assert embed.weight.abs().max() <= math.sqrt(6 / (fan_in + fan_out)) + 1e-6
     assert not decoder.backbone.out.weight.any()
     assert not decoder.backbone.blocks[0].attn_norm.modulation[1].weight.any()
-    assert torch.all(decoder.speaker_embedding.logvar_embedding.weight == decoder.config.speaker_logvar_init)
-    assert decoder.speaker_embedding.mean_embedding.weight.std().item() == pytest.approx(0.02, rel=0.3)
+    assert not decoder.speaker_encoder.logvar.weight.any()
+    assert torch.all(decoder.speaker_encoder.logvar.bias == decoder.config.speaker_logvar_init)
     assert decoder.backbone.time.mlp[0].weight.std().item() == pytest.approx(0.02, rel=0.1)
 
 

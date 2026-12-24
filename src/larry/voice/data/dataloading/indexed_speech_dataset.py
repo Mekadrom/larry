@@ -1,6 +1,10 @@
-import zlib
-from typing import Any
+import dataclasses
+import random
+from typing import Any, Self, cast
 
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 import torch
 from datasets import Dataset as HFDataset
 from torchaudio import functional as AF
@@ -9,7 +13,6 @@ from larry.common.data.dataloading.indexed_dataset import IndexedDataset
 from larry.common.data.dataloading.worker_random import WorkerRandom
 from larry.voice.config.data.voice_data_configs import ASRSourceConfig, SpeechSourceConfig, TTSSourceConfig
 from larry.voice.data.preprocessing.speaker_mapping import SpeakerMapping
-from larry.voice.model.speech_decoder import UNSEEN_SPEAKER_ID
 from larry.voice.utils import bytes_to_waveforms
 
 
@@ -94,6 +97,52 @@ class IndexedASRDataset(IndexedSpeechDataset[ASRSourceConfig]):
         }
 
 
+@dataclasses.dataclass(kw_only=True)
+class SpeakerGroups:
+    codes: np.ndarray
+    order: np.ndarray
+    positions: np.ndarray
+    starts: np.ndarray
+    counts: np.ndarray
+
+    @classmethod
+    def from_speakers(cls, speakers: pa.ChunkedArray | None, n: int) -> Self:
+        if speakers is None:
+            codes = np.zeros(n, dtype=np.int64)
+        else:
+            strings = speakers.combine_chunks().cast(pa.string()).fill_null("")
+            encoded = cast(pa.DictionaryArray, pc.dictionary_encode(strings))
+            codes = encoded.indices.to_numpy(zero_copy_only=False).astype(np.int64)
+
+        order = np.argsort(codes, kind="stable")
+        counts = np.bincount(codes, minlength=1)
+        starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+        positions = np.empty(n, dtype=np.int64)
+        positions[order] = np.arange(n) - starts[codes[order]]
+        return cls(
+            codes=codes.astype(np.int32),
+            order=order.astype(np.int32),
+            positions=positions.astype(np.int32),
+            starts=starts,
+            counts=counts,
+        )
+
+    def partner(self, row: int, rng: random.Random | None) -> int:
+        code = int(self.codes[row])
+        count = int(self.counts[code])
+        if count < 2:
+            return row
+
+        position = int(self.positions[row])
+        if rng is None:
+            offset = (position + 1) % count
+        else:
+            offset = rng.randrange(count - 1)
+            offset += offset >= position
+
+        return int(self.order[int(self.starts[code]) + offset])
+
+
 class IndexedTTSDataset(IndexedSpeechDataset[TTSSourceConfig]):
     def __init__(
             self,
@@ -101,24 +150,51 @@ class IndexedTTSDataset(IndexedSpeechDataset[TTSSourceConfig]):
             indexes: list[HFDataset],
             sources: list[HFDataset | None],
             sample_rate: int,
-            speaker_mapping: SpeakerMapping,
-            sample_speakers: bool = False,
+            reference_max_seconds: float = 6.0,
+            random_references: bool = True,
+            seed: int = 0,
+            process_index: int = 0,
     ) -> None:
         super().__init__(configs, indexes, sources, sample_rate)
-        self.speaker_mapping = speaker_mapping
-        self.sample_speakers = sample_speakers
+        self.reference_max_samples = max(1, int(reference_max_seconds * sample_rate))
+        self.random_references = random_references
+        self.random = WorkerRandom(seed, process_index)
+        self.speaker_groups = [
+            SpeakerGroups.from_speakers(
+                None if config.speaker_id_column is None else self.column(s, config.speaker_id_column),
+                len(self.indexes[s]),
+            )
+            for s, config in enumerate(configs)
+        ]
+
+    def __getitem__(self, k: int) -> dict[str, Any]:
+        item = super().__getitem__(k)
+        source_idx = item["source"]
+        row = k - self.offsets[source_idx]
+        rng = self.random.get() if self.random_references else None
+        partner = self.speaker_groups[source_idx].partner(row, rng)
+        if partner == row:
+            reference = item["waveform"]
+        else:
+            _, entry = self.entry(self.offsets[source_idx] + partner)
+            reference = bytes_to_waveforms(self.get_data(source_idx, entry)["bytes"], self.sample_rate)[0]
+
+        item["reference_waveform"] = self.crop_reference(reference, rng)
+        return item
+
+    def crop_reference(self, waveform: torch.Tensor, rng: random.Random | None) -> torch.Tensor:
+        excess = waveform.shape[-1] - self.reference_max_samples
+        if excess <= 0:
+            return waveform
+
+        start = 0 if rng is None else rng.randrange(excess + 1)
+        return waveform[start:start + self.reference_max_samples]
 
     def format_example_dict(self, source_idx: int, entry: dict[Any, Any], data: Any) -> dict[str, Any]:
         config = self.configs[source_idx]
-        col = config.speaker_id_column
-
-        speaker_id_raw = entry[col] if col is not None else None
-        key = SpeakerMapping.key(config, speaker_id_raw)
         item = {
             "waveform": bytes_to_waveforms(data["bytes"], self.sample_rate)[0],
             "unit_ids": entry[config.unit_ids_column],
-            "speaker_id": UNSEEN_SPEAKER_ID if self.sample_speakers else self.speaker_mapping[key],
-            "speaker_seed": zlib.crc32(key.encode()),
             "source": source_idx,
         }
 

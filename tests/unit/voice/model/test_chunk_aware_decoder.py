@@ -2,7 +2,13 @@ import pytest
 import torch
 
 from larry.voice.model.speech_decoder import chunk_attention_mask
-from tests.helpers.voice import backbone_arguments, speech_decoder_batch, tiny_speech_decoder, with_active_output
+from tests.helpers.voice import (
+    backbone_arguments,
+    speech_decoder_batch,
+    speech_decoder_speakers,
+    tiny_speech_decoder,
+    with_active_output,
+)
 
 UPSAMPLE = 4
 
@@ -78,7 +84,7 @@ def test_the_velocity_network_never_looks_past_the_current_chunk() -> None:
 def test_chunked_generation_keeps_earlier_mels_when_later_units_change() -> None:
     model = with_active_output(tiny_speech_decoder().eval())
     batch = speech_decoder_batch()
-    unit_ids, lengths, speakers = batch["unit_ids"][:1], torch.tensor([25]), batch["speaker_ids"][:1]
+    unit_ids, lengths, speakers = batch["unit_ids"][:1], torch.tensor([25]), speech_decoder_speakers(model, batch)[:1]
     changed = unit_ids.clone()
     changed[0, 12:] = (changed[0, 12:] + 7) % 81
 

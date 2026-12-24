@@ -70,10 +70,12 @@ class SpeechDecoderModelConfig(
 ):
     """Uses ``SpeechTokenizerModelConfig`` and ``LLMBlockModuleConfig`` to configure ``SpeechDecoderModel``."""
 
-    n_speakers: int
-
     d_model: int = 1024
     speaker_dim: int = 192
+    speaker_encoder_channels: int = 256
+    speaker_encoder_layers: int = 4
+    speaker_encoder_kernel_size: int = 5
+    speaker_prior_momentum: float = 0.01
     n_encoder_layers: int = 4
     n_backbone_layers: int = 4
     hop_length: int = 320

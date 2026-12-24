@@ -10,9 +10,7 @@ from larry.voice.config.criterion.voice_criterion_configs import SpeechDecoderCr
 from larry.voice.config.data.voice_data_configs import TTSSourceConfig
 from larry.voice.criteria.flow_matching import SpeechDecoderCriterion
 from larry.voice.data.dataloading.indexed_speech_dataset import IndexedTTSDataset
-from larry.voice.data.preprocessing.speaker_mapping import SpeakerMapping
 from larry.voice.evaluation.vocoding import MelVocoder
-from larry.voice.model.speech_decoder import UNSEEN_SPEAKER_ID
 from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.training.voice_trainers import SpeechDecoderTrainer
 from larry.voice.training.voice_viz_callbacks import SpeechDecoderVizCallback
@@ -35,13 +33,9 @@ def _source(name: str, seconds: list[float], with_f0: bool = False) -> Dataset:
 
 def _trainer(with_f0: bool = False) -> tuple[SpeechDecoderTrainer, WaveformRecordingMetrics]:
     configs = source_configs(TTSSourceConfig)
-    mapping = SpeakerMapping()
-    for config in configs:
-        for speaker in ("s0", "s1"):
-            mapping.add_item(SpeakerMapping.key(config, speaker))
     sources = [_source("a", [1.2, 0.6], with_f0), _source("b", [0.9], with_f0)]
-    dataset = IndexedTTSDataset(configs, sources, [None, None], 16_000, mapping)
-    model = tiny_speech_decoder(n_speakers=len(mapping.items))
+    dataset = IndexedTTSDataset(configs, sources, [None, None], 16_000, random_references=False)
+    model = tiny_speech_decoder()
     return eval_trainer(
         SpeechDecoderTrainer,
         model,
@@ -184,18 +178,29 @@ def test_true_f0_viz_keeps_the_clips_own_pitch_while_true_contour_uses_the_predi
     assert torch.equal(variants["true_contour"]["f0"], variants["true_f0"]["f0"])
 
 
-def test_eval_datasets_sample_every_speaker_with_a_seed_per_speaker() -> None:
+def test_references_are_another_clip_of_the_same_speaker_and_crop_to_the_limit() -> None:
     configs = source_configs(TTSSourceConfig)
     dataset = IndexedTTSDataset(
-        configs, [_source("a", [1.2, 0.6, 0.9]), _source("b", [0.9])], [None, None], 16_000, SpeakerMapping(),
-        sample_speakers=True,
+        configs, [_source("a", [1.2, 0.6, 0.9, 0.5]), _source("b", [0.9])], [None, None], 16_000,
+        reference_max_seconds=0.7, random_references=False,
     )
 
     items = [dataset[k] for k in range(len(dataset))]
 
-    assert {item["speaker_id"] for item in items} == {UNSEEN_SPEAKER_ID}
-    assert items[0]["speaker_seed"] == items[2]["speaker_seed"] != items[1]["speaker_seed"]
-    assert items[3]["speaker_seed"] not in {items[0]["speaker_seed"], items[1]["speaker_seed"]}
+    assert torch.equal(items[0]["reference_waveform"], items[2]["waveform"][:11_200])
+    assert torch.equal(items[2]["reference_waveform"], items[0]["waveform"][:11_200])
+    assert torch.equal(items[1]["reference_waveform"], items[3]["waveform"])
+    assert torch.equal(items[4]["reference_waveform"], items[4]["waveform"][:11_200])
+
+
+def test_random_references_never_pick_the_clip_itself_when_the_speaker_has_others() -> None:
+    configs = source_configs(TTSSourceConfig)
+    dataset = IndexedTTSDataset(configs, [_source("a", [0.3] * 6), _source("b", [0.3])], [None, None], 16_000)
+
+    for _ in range(20):
+        for k in range(6):
+            item = dataset[k]
+            assert not torch.equal(item["reference_waveform"], item["waveform"])
 
 
 def test_viz_without_a_vocoder_cannot_score_intelligibility() -> None:

@@ -1,4 +1,3 @@
-import math
 from typing import Any
 
 import pytest
@@ -9,10 +8,12 @@ from larry.common.model.llm import LarryConditionalEncoderBlock
 from larry.common.model.norms import AdaLayerNormZero
 from larry.voice.config.criterion.voice_criterion_configs import SpeechDecoderCriterionConfig
 from larry.voice.criteria.flow_matching import SpeechDecoderCriterion
-from larry.voice.model.speech_decoder import UNSEEN_SPEAKER_ID, SpeechDecoderModel
+from larry.voice.model.speaker_encoder import SpeakerReferenceEncoder
+from larry.voice.model.speech_decoder import SpeechDecoderModel
 from tests.helpers.voice import (
     backbone_arguments,
     speech_decoder_batch,
+    speech_decoder_speakers,
     tiny_speech_decoder,
     tiny_speech_decoder_config,
 )
@@ -21,7 +22,8 @@ from tests.helpers.voice import (
 def _generate(model: SpeechDecoderModel, speakers: bool = True, **kwargs: Any) -> Any:
     batch = speech_decoder_batch()
     return model.generate(
-        batch["unit_ids"], batch["unit_id_lengths"], batch["speaker_ids"] if speakers else None, **kwargs,
+        batch["unit_ids"], batch["unit_id_lengths"], speech_decoder_speakers(model, batch) if speakers else None,
+        **kwargs,
     )
 
 
@@ -78,7 +80,8 @@ def test_a_training_step_gives_a_finite_loss_and_gradients() -> None:
 
     assert torch.isfinite(loss)
     assert model.backbone.out.weight.grad is not None and model.backbone.out.weight.grad.abs().sum() > 0
-    assert model.speaker_embedding.mean_embedding.weight.grad is not None
+    assert model.speaker_encoder.mu.weight.grad is not None and model.speaker_encoder.mu.weight.grad.abs().sum() > 0
+    assert model.speaker_encoder.stem.weight.grad is not None
 
 
 @pytest.mark.parametrize(("training", "rate", "dropped"), [(True, 1.0, True), (False, 1.0, False), (True, 0.0, False)])
@@ -239,55 +242,67 @@ def test_an_eval_forward_repeats_exactly_under_a_fixed_noise_generator() -> None
     assert torch.equal(first.speaker_embeddings, first.speaker_mus)
 
 
-def test_unseen_speakers_draw_a_prior_sample_fixed_by_their_seed_and_add_no_kl() -> None:
-    model = tiny_speech_decoder().eval()
-    ids = torch.tensor([1, UNSEEN_SPEAKER_ID, UNSEEN_SPEAKER_ID, UNSEEN_SPEAKER_ID])
-    seeds = torch.tensor([0, 7, 7, 8])
-
-    z, mu, logvar = model.speaker_embedding(ids, seeds)
-
-    assert torch.equal(z[0], model.speaker_embedding.mean_embedding.weight[1])
-    assert torch.equal(z[1], z[2])
-    assert not torch.equal(z[1], z[3])
-    assert not mu[1:].any() and not logvar[1:].any()
-    assert torch.equal(model.speaker_embedding.means(ids, seeds), z)
+def _encoder(**overrides: float) -> SpeakerReferenceEncoder:
+    torch.manual_seed(0)
+    arguments: dict[str, float] = {"logvar_init": -6.0, "prior_momentum": 0.5, **overrides}
+    return SpeakerReferenceEncoder(
+        n_mels=4, channels=8, n_layers=2, kernel_size=3, speaker_dim=3,
+        logvar_init=arguments["logvar_init"], prior_momentum=arguments["prior_momentum"],
+    ).eval()
 
 
-def test_generation_for_unseen_speakers_repeats_across_calls() -> None:
+def test_the_reference_encoder_ignores_padding() -> None:
+    encoder = _encoder()
+    mels = torch.randn(1, 4, 20)
+    padded = torch.cat([mels, torch.randn(1, 4, 7) * 50], dim=-1)
+
+    mu, logvar = encoder(mels, torch.tensor([20]))
+    padded_mu, padded_logvar = encoder(padded, torch.tensor([20]))
+
+    assert torch.allclose(mu, padded_mu, atol=1e-5)
+    assert torch.allclose(logvar, padded_logvar, atol=1e-5)
+
+
+def test_speaker_posteriors_start_narrow() -> None:
+    _, logvar = _encoder(logvar_init=-6.0)(torch.randn(3, 4, 12), torch.tensor([12, 9, 5]))
+
+    assert torch.allclose(logvar, torch.full_like(logvar, -6.0))
+
+
+def test_the_prior_follows_training_batches_and_eval_leaves_it_alone() -> None:
+    encoder = _encoder(prior_momentum=1.0)
+    mels, lengths = torch.randn(4, 4, 12), torch.tensor([12, 12, 9, 6])
+
+    encoder(mels, lengths)
+    assert not encoder.prior_mean.any()
+
+    mu, logvar = encoder.train()(mels, lengths)
+    assert torch.allclose(encoder.prior_mean, mu.mean(dim=0).detach())
+    assert torch.allclose(encoder.prior_variance, (mu.var(dim=0) + logvar.exp().mean(dim=0)).detach())
+
+
+def test_sampled_speakers_follow_the_fitted_prior_and_repeat_by_seed() -> None:
+    encoder = _encoder()
+    encoder.prior_mean.copy_(torch.tensor([11.0, 0.0, -2.0]))
+    encoder.prior_variance.copy_(torch.tensor([4.0, 0.25, 1.0]))
+
+    samples = encoder.sample(4000, seeds=torch.arange(4000))
+
+    assert torch.equal(samples, encoder.sample(4000, seeds=torch.arange(4000)))
+    assert torch.allclose(samples.mean(dim=0), encoder.prior_mean, atol=0.1)
+    assert torch.allclose(samples.std(dim=0), encoder.prior_variance.sqrt(), rtol=0.05)
+
+
+def test_generation_for_sampled_speakers_repeats_across_calls() -> None:
     model = tiny_speech_decoder().eval()
     batch = speech_decoder_batch()
-    ids = torch.full_like(batch["speaker_ids"], UNSEEN_SPEAKER_ID)
+    speakers = model.sample_speakers(2, seeds=torch.tensor([3, 4]))
 
     def generate() -> torch.Tensor:
         return model.generate(
-            batch["unit_ids"], batch["unit_id_lengths"], ids, steps=2,
-            generator=torch.Generator().manual_seed(0), speaker_seeds=torch.tensor([3, 4]),
+            batch["unit_ids"], batch["unit_id_lengths"], speakers, steps=2, generator=torch.Generator().manual_seed(0),
         ).mels
 
     first = generate()
     assert torch.isfinite(first).all()
     assert torch.equal(first, generate())
-
-
-def test_speaker_posteriors_start_narrow() -> None:
-    model = tiny_speech_decoder(speaker_logvar_init=-6.0)
-
-    assert torch.all(model.speaker_embedding.logvar_embedding.weight == -6.0)
-
-
-def test_unseen_speakers_are_drawn_from_a_gaussian_fitted_to_the_training_speakers() -> None:
-    model = tiny_speech_decoder(n_speakers=4, speaker_dim=2).eval()
-    embedding = model.speaker_embedding
-    with torch.no_grad():
-        embedding.mean_embedding.weight.copy_(torch.tensor([[10.0, 0.0], [12.0, 0.0], [10.0, 0.0], [12.0, 0.0]]))
-        embedding.logvar_embedding.weight.fill_(math.log(0.25))
-
-    mean, std = embedding.fitted_prior()
-    samples = embedding.means(
-        torch.full((4000,), UNSEEN_SPEAKER_ID), torch.arange(4000),
-    )
-
-    assert torch.allclose(mean, torch.tensor([11.0, 0.0]))
-    assert torch.allclose(std, torch.tensor([(4 / 3 + 0.25) ** 0.5, 0.5]))
-    assert torch.allclose(samples.mean(dim=0), mean, atol=0.1)
-    assert torch.allclose(samples.std(dim=0), std, rtol=0.05)

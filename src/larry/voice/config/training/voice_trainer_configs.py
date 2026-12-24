@@ -96,7 +96,7 @@ class VocoderTrainerConfig(VoiceTrainerConfig[VocoderMixtureConfig]):
 
 @dataclasses.dataclass(kw_only=True)
 class SpeechEncoderDecoderTrainerConfig[M: SpeechMixtureConfig[Any] = SpeechMixtureConfig](VoiceTrainerConfig[M]):
-    speaker_mapping_path: str
+    speaker_mapping_path: str | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -116,5 +116,6 @@ class SpeechEncoderTrainerConfig(SpeechEncoderDecoderTrainerConfig[ASRMixtureCon
 class SpeechDecoderTrainerConfig(SpeechEncoderDecoderTrainerConfig[TTSMixtureConfig]):
     """Config for ``SpeechDecoderTrainer``."""
 
+    reference_max_seconds: float = 6.0
     criterion: SpeechDecoderCriterionConfig = dataclasses.field(default_factory=SpeechDecoderCriterionConfig)
     viz: SpeechDecoderVizConfig = dataclasses.field(default_factory=SpeechDecoderVizConfig)
