@@ -204,7 +204,7 @@ def test_the_gan_overlays_configure_a_late_least_squares_gan() -> None:
     assert load_training("larry-vocoder").model.discriminator is None
     assert load_training("larry-vocoder+ema").trainer.ema_decay == 0.9998
 
-    overlays = CONFIG_ROOT / "training/common/overlays"
+    overlays = CONFIG_ROOT / "training/voice/vocoder/overlays"
     assert yaml.safe_load((overlays / "gan_hinge.yaml").read_text()) == {"trainer": {"criterion": {"gan_loss": "hinge"}}}
     assert yaml.safe_load((overlays / "gan_from_start.yaml").read_text()) == {
         "trainer": {"criterion": {"adversarial_start_step": 0}}

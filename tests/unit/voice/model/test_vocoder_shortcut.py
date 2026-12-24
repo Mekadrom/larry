@@ -1,7 +1,9 @@
+import dataclasses
 from types import SimpleNamespace
 
 import torch
 
+from larry.voice.config.model.voice_model_configs import LarryVocoderConfig
 from larry.voice.model.vocoder import LarryVocoder
 from larry.voice.training.voice_trainers import VocoderTrainer
 from tests.helpers.config_recipes import load_training
@@ -19,10 +21,12 @@ def _inputs(model: LarryVocoder) -> tuple[torch.Tensor, ...]:
     return xt, torch.rand(2), mels, torch.ones(2, frames)
 
 
-def test_the_shortcut_is_off_by_default_and_on_in_its_overlay() -> None:
+def test_the_shortcut_is_off_by_default_and_on_in_the_vocoder_recipe() -> None:
+    defaults = {field.name: field.default for field in dataclasses.fields(LarryVocoderConfig)}
+
+    assert defaults["xt_shortcut"] is False
     assert _vocoder(False).backbone.shortcut is None
-    assert not load_training("larry-vocoder").model.xt_shortcut
-    assert load_training("larry-vocoder+xt_shortcut").model.xt_shortcut
+    assert load_training("larry-vocoder").model.xt_shortcut
 
 
 def test_a_new_shortcut_starts_as_the_baseline() -> None:
