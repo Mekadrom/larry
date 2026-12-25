@@ -28,6 +28,7 @@ from tests.helpers.multimodal_builders import (
     special,
     specials,
     tiny_model,
+    trunk_mrope,
     vocab,
 )
 
@@ -169,6 +170,49 @@ def test_position_ids_index_voice_units_and_image_rows_and_columns(collator: Pre
     assert positions[1, :, 1].tolist() == [0, 0, 0, 0, 1, 1, 1, 0, 0, 0]
     assert positions[1, :, 2].tolist() == [0, 0, 1, 2, 0, 1, 2, 0, 0, 0]
     assert not positions[0, :, 2].any()
+
+
+@pytest.mark.parametrize(("side", "text_local", "voice_local"), [
+    ("text", [0.0, 2.5, 5.0], [0.0, 1.0, 2.0]),
+    ("voice", [0.0, 1.0, 2.0], [0.0, 0.4, 0.8]),
+])
+def test_trunk_positions_restart_each_segment_and_scale_one_stream_by_the_rate(
+        collator: PretrainingMultimodalCollator, side: str, text_local: list[float], voice_local: list[float],
+) -> None:
+    model = tiny_model(collator, **trunk_mrope(2.5, side))
+    bov, vph, eov = specials(collator, P.BOV, P.VPH, P.EOV)
+    input_ids = torch.tensor([[3, 4, bov, vph, vph, vph, eov, 5]])
+
+    positions = model.trunk_position_ids(input_ids)[0]
+
+    assert positions[:, 0].tolist() == list(range(8))
+    assert positions[:3, 1].tolist() == text_local
+    assert positions[3:6, 1].tolist() == pytest.approx(voice_local)
+    assert positions[6:, 1].tolist() == text_local[:2]
+
+
+def test_the_trunk_positions_need_split_rope_with_one_local_axis(collator: PretrainingMultimodalCollator) -> None:
+    with pytest.raises(ValueError, match="split RoPE"):
+        model_config(vocab(collator), trunk_position_rate=2.5)
+    with pytest.raises(ValueError, match="positive"):
+        model_config(vocab(collator), **{**trunk_mrope(2.5), "trunk_position_rate": 0.0})
+
+
+def test_only_the_trunk_sees_the_rate_positions(collator: PretrainingMultimodalCollator) -> None:
+    model = tiny_model(collator, **trunk_mrope(2.5))
+    seen: dict[str, torch.Tensor] = {}
+    original = model.recurrent_block.forward
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        seen["trunk"] = kwargs["position_ids"]
+        return original(*args, **kwargs)
+
+    model.recurrent_block.forward = recording
+    input_ids = torch.tensor([[3, 4, 5]])
+    encoding = model.encode(input_ids)
+
+    assert torch.equal(seen["trunk"], model.trunk_position_ids(input_ids))
+    assert torch.equal(encoding.position_ids, model.position_ids(input_ids, None))
 
 
 def test_vocab_sizes_are_validated(collator: PretrainingMultimodalCollator) -> None:

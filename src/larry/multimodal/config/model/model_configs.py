@@ -83,7 +83,21 @@ class LarryMultimodalModelConfig(ModelConfig):
     include_modes: list[Literal["text", "image", "voice"]]
     include_tasks: list[Literal["text_only", "text_image", "text_voice", "image_text", "voice_text"]]
 
+    trunk_position_rate: float | None = None
+    trunk_position_scale_side: Literal["text", "voice"] = "text"
+
     def __post_init__(self) -> None:
+        if self.trunk_position_rate is not None:
+            if self.trunk_position_rate <= 0:
+                raise ValueError("trunk_position_rate must be positive")
+
+            trunk = self.recurrent_trunk_config
+            if not trunk.use_split_rope or trunk.split_rope_local_axes != 1:
+                raise ValueError(
+                    "trunk_position_rate needs the recurrent trunk on split RoPE with one local axis "
+                    "(use_split_rope: true, split_rope_local_axes: 1)"
+                )
+
         if self.text_coda_config.vocab_size != self.text_prelude_config.vocab_size:
             raise ValueError("the text coda's lm_head is tied to the text prelude's wte; their vocab sizes must match")
 

@@ -32,6 +32,7 @@ from tests.helpers.multimodal_builders import (
     specials,
     teacher_forced,
     tiny_model,
+    trunk_mrope,
     voice_configs,
 )
 
@@ -98,6 +99,21 @@ def test_voice_generation_sees_what_training_sees(
     ids = generation.input_ids[0]
     assert int((ids == special(collator, P.VPH)).sum()) == math.ceil(len(units) / k)
     assert len(generation.voice_logits) == out.voice_logits.shape[0]
+    _assert_voice_logits_match(generation, out)
+    _assert_text_logits_match(generation, out, prompt.shape[1])
+
+
+@pytest.mark.parametrize("side", ["text", "voice"])
+def test_cached_generation_matches_training_under_trunk_rate_positions(
+        collator: PretrainingMultimodalCollator, side: str,
+) -> None:
+    model = tiny_model(collator, **voice_configs(2), **trunk_mrope(7.5, side))
+    prompt = prompt_ids(collator, "say this")
+    bov, eos = specials(collator, P.BOV, P.EOS)
+
+    generation = ScriptedGenerator(model, [3, bov, 4, eos], [5, 6, 7, N_UNITS]).run(prompt)
+    out = teacher_forced(model, generation, 3)
+
     _assert_voice_logits_match(generation, out)
     _assert_text_logits_match(generation, out, prompt.shape[1])
 

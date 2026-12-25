@@ -1,0 +1,6 @@
+model:
+  trunk_position_rate: 4.32
+  trunk_position_scale_side: text
+  recurrent_trunk_config:
+    use_split_rope: true
+    split_rope_local_axes: 1

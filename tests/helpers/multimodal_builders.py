@@ -111,6 +111,17 @@ def model_config(text_vocab_size: int, **overrides: Any) -> LarryMultimodalModel
     })
 
 
+def trunk_mrope(rate: float, side: str = "text") -> dict[str, Any]:
+    return {
+        "trunk_position_rate": rate,
+        "trunk_position_scale_side": side,
+        "recurrent_trunk_config": LarryRecurrentTrunkConfig(
+            n_layers=1, thought_state_init="zero", mean_thinking_steps=2, backprop_depth=1, exit_criteria="none",
+            **BLOCK, use_split_rope=True, split_rope_local_axes=1,
+        ),
+    }
+
+
 def tiny_model(collator: PretrainingMultimodalCollator, **overrides: Any) -> LarryMultimodalModel:
     torch.manual_seed(0)
     return LarryMultimodalModel(model_config(vocab(collator), **overrides)).eval()

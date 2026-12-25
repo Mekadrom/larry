@@ -653,6 +653,25 @@ class LarryMultimodalModel(LarryModel[LarryMultimodalModelConfig], PyTorchModelH
 
         return position_ids
 
+    def trunk_position_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+        rate = self.config.trunk_position_rate
+        if rate is None:
+            raise ValueError("trunk_position_ids needs trunk_position_rate in the model config")
+
+        batch_size, seq_len = input_ids.shape
+        media = (input_ids == self.special_base + VPH) | (input_ids == self.special_base + IPH)
+        change = torch.ones_like(media)
+        change[:, 1:] = media[:, 1:] != media[:, :-1]
+        index = torch.arange(seq_len, device=input_ids.device).expand(batch_size, seq_len)
+        segment_start = torch.where(change, index, torch.zeros_like(index)).cummax(dim=-1).values
+        within = (index - segment_start).float()
+        if self.config.trunk_position_scale_side == "text":
+            local = torch.where(media, within, within * rate)
+        else:
+            local = torch.where(media, within / rate, within)
+
+        return torch.stack([index.float(), local], dim=-1)
+
     def valid_patches(self, images: torch.Tensor, image_sizes: torch.Tensor) -> torch.Tensor:
         patch_size = self.config.image_patch_size
         if patch_size is None:
@@ -694,6 +713,7 @@ class LarryMultimodalModel(LarryModel[LarryMultimodalModelConfig], PyTorchModelH
             position_offset: int = 0,
             use_cache: bool = False,
             run_voice_coda: bool = False,
+            trunk_position_ids: torch.Tensor | None = None,
     ) -> LarryMultimodalEncoding:
         if self.training:
             use_cache = False
@@ -709,6 +729,11 @@ class LarryMultimodalModel(LarryModel[LarryMultimodalModelConfig], PyTorchModelH
 
         if position_ids is None:
             position_ids = self.position_ids(input_ids, image_sizes)
+
+        if trunk_position_ids is None:
+            trunk_position_ids = (
+                position_ids if self.config.trunk_position_rate is None else self.trunk_position_ids(input_ids)
+            )
 
         cache = kv_cache if kv_cache is not None else LarryMultimodalModelKVCache()
         # modules that don't run on this chunk keep their earlier cache
@@ -800,7 +825,7 @@ class LarryMultimodalModel(LarryModel[LarryMultimodalModelConfig], PyTorchModelH
             kv_cache=cache.recurrent_cache,
             position_offset=position_offset,
             use_cache=use_cache,
-            position_ids=position_ids,
+            position_ids=trunk_position_ids,
         )
         thought_state = trunk_output.logits
         if new_cache is not None:
@@ -1129,6 +1154,15 @@ class LarryMultimodalGenerator:
 
         return int(torch.multinomial(logits.softmax(dim=-1), 1, generator=self.config.generator))
 
+    def trunk_positions(self, chunk: list[int]) -> torch.Tensor | None:
+        if self.model.config.trunk_position_rate is None:
+            return None
+
+        history = torch.tensor([self.ids + chunk], device=self.device)
+        positions = self.model.trunk_position_ids(history)[:, -len(chunk):].clone()
+        positions[..., 0] -= self.offset
+        return positions
+
     def step(self, chunk: list[int], is_synthesis: bool, **media: torch.Tensor | None) -> LarryMultimodalEncoding:
         encoding = self.model.encode(
             torch.tensor([chunk], device=self.device),
@@ -1137,6 +1171,7 @@ class LarryMultimodalGenerator:
             position_offset=self.offset,
             use_cache=True,
             run_voice_coda=self.model.voice_coda is not None,
+            trunk_position_ids=self.trunk_positions(chunk),
             **media,
         )
         self.cache = encoding.kv_cache

@@ -32,7 +32,6 @@ class AttentionModuleConfig(ModelConfig):
 
     use_split_rope: bool = False
     split_rope_local_axes: Literal[1, 2] = 1
-    split_rope_scale: float = 7.5
     rotary_embedding_dim: int = 64
 
     attention_dropout_p: float = 0.1
