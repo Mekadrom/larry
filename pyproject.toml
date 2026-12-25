@@ -36,6 +36,7 @@ dependencies = [
     "datadiligence>=0.1.7",
     "pystoi>=0.4.1",
     "safetensors>=0.8.0",
+    "gradio>=6.34.0",
 ]
 
 [[tool.uv.index]]
@@ -114,3 +115,4 @@ speaker-mapping = "larry.voice.data.preprocessing.speaker_mapping:main"
 provenance-graph = "larry.common.data.provenance_graph:main"
 # uv run avg-checkpoints --help
 avg-checkpoints = "larry.common.utils.avg_checkpoints:main"
+eval-vocoder = "larry.voice.evaluation.gradio.vocoder:main"
