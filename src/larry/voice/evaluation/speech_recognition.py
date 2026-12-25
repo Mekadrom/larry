@@ -85,14 +85,24 @@ class LarrySpeechEncoderRecognizer(SpeechRecognizer[LarrySpeechEncoderRecognizer
 class Wav2Vec2Recognizer(SpeechRecognizer[Wav2Vec2RecognizerConfig]):
     def __init__(self, config: Wav2Vec2RecognizerConfig, device: torch.device) -> None:
         super().__init__(config, device)
-        self.processor = Wav2Vec2Processor.from_pretrained(config.model_id, revision=config.revision)
-        model = Wav2Vec2ForCTC.from_pretrained(config.model_id, revision=config.revision)
-        self.model = model.to(device).eval()  # pyright: ignore[reportCallIssue]
+        self.processor = Wav2Vec2Processor.from_pretrained(
+            config.model_id,
+            revision=config.revision  # pyright: ignore[reportArgumentType]
+        )
+        model = Wav2Vec2ForCTC.from_pretrained(
+            config.model_id,
+            revision=config.revision  # pyright: ignore[reportArgumentType]
+        )
+        self.model = model.to(device).eval()  # pyright: ignore[reportArgumentType]
 
     def transcribe_batch(self, waveforms: torch.Tensor, waveform_lengths: torch.Tensor) -> list[str]:
         clips = [waveforms[i, :n].cpu().numpy() for i, n in enumerate(waveform_lengths.tolist())]
         inputs = self.processor(
-            clips, sampling_rate=self.config.sample_rate, return_tensors="pt", padding=True, return_attention_mask=True,
+            clips,
+            sampling_rate=self.config.sample_rate,  # pyright: ignore[reportCallIssue]
+            return_tensors="pt",  # pyright: ignore[reportCallIssue]
+            padding=True,  # pyright: ignore[reportCallIssue]
+            return_attention_mask=True,  # pyright: ignore[reportCallIssue]
         )
         logits = self.model(
             inputs.input_values.to(self.device), attention_mask=inputs.attention_mask.to(self.device),
