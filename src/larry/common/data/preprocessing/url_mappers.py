@@ -98,7 +98,7 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
                     self.log.warning(f"network error (attempt {attempt + 1}) for {example}", exc_info=True)
                     continue
 
-                if headers and response.status_code in (401, 403):
+                if "Authorization" in headers and response.status_code in (401, 403):
                     raise ValueError(
                         f"{response.status_code} from {urlparse(example).hostname} with a bearer token: the token may be "
                         "invalid, expired, or missing a grant - preprocessing has been cancelled."
@@ -156,12 +156,13 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
         return None
 
     def request_headers(self, url: str) -> dict[str, str]:
+        headers = dict(self.config.request_headers)
         host = urlparse(url).hostname or ""
         if not any(host == allowed or host.endswith(f".{allowed}") for allowed in self.config.bearer_token_hosts):
-            return {}
+            return headers
 
         token = self._lazy_get_bearer_token()
-        return {"Authorization": f"Bearer {token}"} if token is not None else {}
+        return headers | ({"Authorization": f"Bearer {token}"} if token is not None else {})
 
     def _lazy_get_bearer_token(self) -> str | None:
         name, path = self.config.bearer_token_env_var, self.config.bearer_token_file

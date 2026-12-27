@@ -110,3 +110,31 @@ def test_a_connection_that_keeps_resetting_drops_the_row(tmp_path: Path, monkeyp
     serve(mapper, monkeypatch, requests.exceptions.ChunkedEncodingError("Connection broken"))
 
     assert mapper.preprocess_example("https://example.org/a.jpg") is None
+
+
+def test_configured_request_headers_go_to_every_host_beside_the_token(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mapper = _mapper(tmp_path, request_headers={"AIC-User-Agent": "larry (https://example.org)"})
+    sent = serve(mapper, monkeypatch, http_response())
+
+    mapper.preprocess_example("https://upload.wikimedia.org/a.jpg")
+    mapper.preprocess_example("https://www.artic.edu/iiif/2/x/full/843,/0/default.jpg")
+
+    assert sent == [
+        {"AIC-User-Agent": "larry (https://example.org)", "Authorization": f"Bearer {TOKEN}"},
+        {"AIC-User-Agent": "larry (https://example.org)"},
+    ]
+
+
+def test_a_403_with_only_request_headers_is_not_blamed_on_a_token(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mapper = _mapper(
+        tmp_path, bearer_token_env_var=None, bearer_token_file=None, bearer_token_hosts=[],
+        request_headers={"AIC-User-Agent": "larry (https://example.org)"},
+    )
+    serve(mapper, monkeypatch, http_response(403))
+
+    with pytest.raises(ValueError, match="IP banned"):
+        mapper.preprocess_example("https://www.artic.edu/iiif/2/x/full/843,/0/default.jpg")

@@ -123,10 +123,11 @@ Pretrain, preprocessed (~1,584,659 images):
 
 Pretrain, downloading:
 
-| Dataset                          |    Records |
-|----------------------------------|------------|
-| Wikimedia Commons (PD/CC0)       | 27,518,191 |
-| Europeana (PD/CC0 rights subset) |  3,496,627 |
+| Dataset                                           | Records    |
+|---------------------------------------------------|------------|
+| Wikimedia Commons (PD/CC0)                        | 27,518,191 |
+| Europeana (PD/CC0 rights subset)                  | 3,496,627  |
+| Art institute of Chicago dump - ip banned for now | 59,000     |
 
 Pretrain, pipeline not yet run:
 
@@ -158,7 +159,6 @@ Excluded:
 
 - Smithsonian Open Access, fishes
 - Europeana specimen collections (Naturalis, Royal Botanic Garden Edinburgh)
-- Art institute of Chicago dump - ip banned for now
 - Open Images - rows filtered by proprietary image models, which is excluded for now
 - Localized Narratives - flickr crawl, individual images can be filtered
 - iNaturalist - while the images are CC0 or CC-BY, the distribution prohibits commercial and non-open source

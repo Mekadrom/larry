@@ -103,6 +103,7 @@ class UrlMapperConfig(SingleColumnMapperConfig):
     bearer_token_env_var: str | None = None
     bearer_token_file: str | None = None
     bearer_token_hosts: list[str] = dataclasses.field(default_factory=list)
+    request_headers: dict[str, str] = dataclasses.field(default_factory=dict)
 
     download_cache_dir: str = "/tmp/larry/url_mapper"
 

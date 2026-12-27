@@ -4,8 +4,8 @@ preprocessor:
       - id
 dataset:
   type: ArtInstituteOfChicagoCachedDatasetConfig
-  download_extract_cache_dir: /home/zadar/.cache/larry/download_extract/normalized/image/art_institute_of_chicago-normalized/
-  cache_dir: /home/zadar/.cache/larry/intermediates/normalized/image/art_institute_of_chicago-normalized/
+  download_extract_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/art_institute_of_chicago-normalized/
+  cache_dir: /mnt/nasbro/hdd/archive/intermediates/normalized/image/art_institute_of_chicago-normalized/
 pipeline:
 #  prune_do_not_train:
 #    type: DoNotTrainPrunerConfig
@@ -18,8 +18,10 @@ pipeline:
     batch_size: 8
     writer_batch_size: 8
     busy_wait: 1.0
+    request_headers:
+      AIC-User-Agent: larry-dataset-downloader (https://github.com/Mekadrom)
     filter_null_outputs: true
-    download_cache_dir: /home/zadar/.cache/larry/download_extract/normalized/image/art_institute_of_chicago-normalized/images/
+    download_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/art_institute_of_chicago-normalized/images/
   resize_images:
     type: ImageResizingMapperConfig
     batch_size: 64
