@@ -57,3 +57,15 @@ def test_iiif_can_size_by_width_alone() -> None:
 
     assert urls.url("abc", 2203, 3128) == "https://www.artic.edu/iiif/2/abc/full/843,/0/default.jpg"
     assert urls.url("abc", 800, 3000) == "https://www.artic.edu/iiif/2/abc/full/full/0/default.jpg"
+
+
+def test_servers_without_full_size_requests_get_the_exact_size_of_small_images() -> None:
+    by_width = IIIFImageUrls(843, base_url="https://www.artic.edu/iiif/2", full_size=None, size_template="{size},")
+    bounded = IIIFImageUrls(960, base_url="https://iiif.example.org", full_size=None)
+
+    assert by_width.url("abc", 557, 3000) == "https://www.artic.edu/iiif/2/abc/full/557,/0/default.jpg"
+    assert by_width.url("abc", 2203, 3128) == "https://www.artic.edu/iiif/2/abc/full/843,/0/default.jpg"
+    assert by_width.url("abc", None, None) == "https://www.artic.edu/iiif/2/abc/full/843,/0/default.jpg"
+    assert bounded.url("abc", 400, 700) == "https://iiif.example.org/abc/full/!700,700/0/default.jpg"
+    with pytest.raises(ValueError, match="full-size"):
+        by_width.original("abc")

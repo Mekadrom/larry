@@ -463,7 +463,7 @@ class ArtInstituteOfChicagoCachedDatasetProvider(
     def __init__(self, config: ArtInstituteOfChicagoCachedDatasetConfig) -> None:
         super().__init__(config)
         self.urls = IIIFImageUrls(
-            config.image_width, base_url=config.iiif_url, full_size="full", size_template="{size},"
+            config.image_width, base_url=config.iiif_url, full_size=None, size_template="{size},"
         )
 
     @property

@@ -73,7 +73,7 @@ class IIIFImageUrls(ResizedImageUrls):
             self,
             max_size: int,
             base_url: str | None = None,
-            full_size: str = "max",
+            full_size: str | None = "max",
             size_template: str = "!{size},{size}",
             quality: str = "default",
             image_format: str = "jpg",
@@ -95,13 +95,27 @@ class IIIFImageUrls(ResizedImageUrls):
         return f"{self.service(identifier)}/full/{size}/0/{self.quality}.{self.image_format}"
 
     def original(self, identifier: str) -> str:
+        if self.full_size is None:
+            raise ValueError("this server has no full-size request; use url() with the image's dimensions")
+
         return self.image(identifier, self.full_size)
 
+    def by_width(self) -> bool:
+        return self.size_template.startswith("{size},")
+
     def fits(self, width: int | None, height: int | None) -> bool:
-        if self.size_template.startswith("{size},"):
+        if self.by_width():
             return width is not None and width <= self.max_size
 
         return super().fits(width, height)
+
+    def url(self, identifier: str, width: int | None, height: int | None) -> str:
+        if self.full_size is not None or not self.fits(width, height):
+            return super().url(identifier, width, height)
+
+        assert width is not None
+        size = width if self.by_width() else max(width, height or 0)
+        return self.image(identifier, self.size_template.format(size=size))
 
     def resized(self, identifier: str) -> str:
         return self.image(identifier, self.size_template.format(size=self.max_size))

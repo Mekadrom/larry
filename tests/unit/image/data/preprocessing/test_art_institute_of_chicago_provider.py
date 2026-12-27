@@ -63,7 +63,7 @@ def test_images_are_requested_at_the_sites_width_unless_already_narrower(tmp_pat
     rows = {r["artwork_id"]: r for r in metadata_rows(_provider(tmp_path, [_artwork(1), narrow]))}
 
     assert rows[1]["image_url"] == f"{IIIF}/img-1/full/843,/0/default.jpg"
-    assert rows[2]["image_url"] == f"{IIIF}/img-2/full/full/0/default.jpg"
+    assert rows[2]["image_url"] == f"{IIIF}/img-2/full/600,/0/default.jpg"
 
 
 def test_alternate_images_are_opt_in(tmp_path: Path) -> None:
