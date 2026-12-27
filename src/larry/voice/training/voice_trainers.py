@@ -375,6 +375,7 @@ class SpeechDecoderTrainer(
             sway_coefficient=viz.sway_coefficient,
             seed=viz.seed,
             flat_f0_hz=viz.flat_f0_hz,
+            prompt_fraction=viz.prompt_fraction,
             examples_per_source=viz.examples_per_source,
             vocoder=vocoder,
             intelligibility=self.make_intelligibility_probe(viz.intelligibility, SpeechDecoderCollator()),

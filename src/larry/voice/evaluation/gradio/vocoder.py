@@ -19,8 +19,8 @@ PCM_SCALES = {np.dtype(np.int16): 32768.0, np.dtype(np.int32): 2147483648.0}
 
 
 class VocoderInterface:
-    def __init__(self, vocoder: MelVocoder, device: torch.device) -> None:
-        self.vocoder = vocoder
+    def __init__(self, model: MelVocoder, device: torch.device) -> None:
+        self.model = model
         self.device = device
 
     def waveform(self, audio: tuple[int, np.ndarray] | None) -> torch.Tensor:
@@ -32,8 +32,8 @@ class VocoderInterface:
         if waveform.dim() == 2:
             waveform = waveform.mean(dim=1)
 
-        if sample_rate != self.vocoder.sample_rate:
-            waveform = AF.resample(waveform, sample_rate, self.vocoder.sample_rate)
+        if sample_rate != self.model.sample_rate:
+            waveform = AF.resample(waveform, sample_rate, self.model.sample_rate)
 
         return waveform
 
@@ -43,16 +43,16 @@ class VocoderInterface:
         waveforms = waveform[None].to(self.device)
         lengths = torch.tensor([waveform.shape[-1]], device=self.device)
 
-        mels, mel_lengths = self.vocoder.frontend(waveforms, lengths)
-        generated = self.vocoder.generate(mels, mel_lengths)
-        fake_mels, fake_lengths = self.vocoder.frontend(generated.waveforms, generated.waveform_lengths)
+        mels, mel_lengths = self.model.frontend(waveforms, lengths)
+        generated = self.model.generate(mels, mel_lengths)
+        fake_mels, fake_lengths = self.model.frontend(generated.waveforms, generated.waveform_lengths)
 
         frames = int(torch.minimum(mel_lengths[0], fake_lengths[0]))
         figure = VoiceVizCallback.comparison_figure(
-            mels[0, :, :frames].float().cpu(), fake_mels[0, :, :frames].float().cpu(), self.vocoder.frame_seconds,
+            mels[0, :, :frames].float().cpu(), fake_mels[0, :, :frames].float().cpu(), self.model.frame_seconds,
         )
         clip = generated.clips()[0].clamp(-1.0, 1.0).float().cpu().numpy()
-        return figure, (self.vocoder.sample_rate, clip)
+        return figure, (self.model.sample_rate, clip)
 
     def launch(self) -> None:
         gr.Interface(
@@ -100,8 +100,8 @@ def main() -> None:
     set_seed_everywhere(args.seed)
 
     device = torch.device(args.device)
-    vocoder = MelVocoder.from_config(PretrainedVocoderConfig(model_path=args.model, seed=args.seed), device)
-    VocoderInterface(vocoder, device).launch()
+    model = MelVocoder.from_config(PretrainedVocoderConfig(model_path=args.model, seed=args.seed), device)
+    VocoderInterface(model, device).launch()
 
 
 if __name__ == "__main__":

@@ -116,3 +116,4 @@ provenance-graph = "larry.common.data.provenance_graph:main"
 # uv run avg-checkpoints --help
 avg-checkpoints = "larry.common.utils.avg_checkpoints:main"
 eval-vocoder = "larry.voice.evaluation.gradio.vocoder:main"
+eval-speech-encoder = "larry.voice.evaluation.gradio.speech_encoder:main"

@@ -17,7 +17,7 @@ class LarrySpeechEncoderRecognizerConfig(SpeechRecognizerConfig):
     """Greedy CTC transcription with a larry speech encoder and the SentencePiece model packaged beside it."""
 
     name: str = "larry-speech-encoder"
-    model_path: str = "thelarryproject/larry-speech-encoder"
+    model_path: str = "thelarryproject/larry-speech-encoder-v1"
     tokenizer_file: str = "larry-ctc-sp512.model"
     revision: str | None = None
 

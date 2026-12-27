@@ -192,13 +192,16 @@ class SpeechEncoderVizCallback(SpeechEncoderDecoderVizCallback):
                 f"**greedy alignment:** {self._timeline(greedy, frame_seconds)}",
                 f"**target alignment:** {self._timeline(forced, frame_seconds)}",
             ]), step)
-            self.trainer.metrics.add_figure(f"{tag}/alignment", self._alignment_figure(
+            self.trainer.metrics.add_figure(f"{tag}/alignment", SpeechEncoderVizCallback.alignment_figure(
+                self.tokenizer,
                 mels[i, :, :int(mel_lengths[i])].float().cpu(),
                 mel_seconds,
                 forced,
                 frame_seconds,
                 target_text,
                 greedy_text,
+                self.blank,
+                figure_label_rows=self.figure_label_rows,
             ), step)
 
         self.audio_logged = True
@@ -215,12 +218,13 @@ class SpeechEncoderVizCallback(SpeechEncoderDecoderVizCallback):
 
         return path[0]
 
-    def _token_starts(self, frames: torch.Tensor) -> list[tuple[int, int]]:
+    @staticmethod
+    def _token_starts(frames: torch.Tensor, blank: int) -> list[tuple[int, int]]:
         """For non-blank provided tokens, returns the frame where each token appears first."""
         starts: list[tuple[int, int]] = []
-        previous = self.blank
+        previous = blank
         for t, token in enumerate(frames.tolist()):
-            if token != self.blank and token != previous:
+            if token != blank and token != previous:
                 starts.append((t, token))
 
             previous = token
@@ -234,21 +238,24 @@ class SpeechEncoderVizCallback(SpeechEncoderDecoderVizCallback):
 
         return " ".join(
             f"`{t * frame_seconds:.2f}` {self.tokenizer.id_to_piece(token)}"
-            for t, token in self._token_starts(frames)
+            for t, token in SpeechEncoderVizCallback._token_starts(frames, self.blank)
         )
 
-    def _alignment_figure(
-            self,
+    @staticmethod
+    def alignment_figure(
+            tokenizer: TextTokenizer,
             mels: torch.Tensor,
             mel_seconds: float,
             forced: torch.Tensor | None,
             frame_seconds: float,
             target_text: str,
             greedy_text: str,
+            blank: int,
+            figure_label_rows: int = 3,
     ) -> Figure:
         """Makes a figure of mels with the top containing the target transcript and alignments and the greedy output."""
         n_mels = mels.shape[0]
-        band = n_mels * 0.12 * self.figure_label_rows
+        band = n_mels * 0.12 * figure_label_rows
         top = n_mels + band
         duration = mels.shape[-1] * mel_seconds
 
@@ -261,11 +268,11 @@ class SpeechEncoderVizCallback(SpeechEncoderDecoderVizCallback):
         ax.set_yticks([0, n_mels // 2, n_mels])
 
         if forced is not None:
-            for i, (t, token) in enumerate(self._token_starts(forced)):
+            for i, (t, token) in enumerate(SpeechEncoderVizCallback._token_starts(forced, blank)):
                 x = t * frame_seconds
-                y = n_mels + band * (self.figure_label_rows - i % self.figure_label_rows - 0.5) / self.figure_label_rows
+                y = n_mels + band * (figure_label_rows - i % figure_label_rows - 0.5) / figure_label_rows
                 ax.vlines(x, 0.0, y, colors="white", linewidth=0.6, alpha=0.6)
-                piece = self.tokenizer.id_to_piece(token).replace("\u2581", " ").strip() or "\u2581"
+                piece = tokenizer.id_to_piece(token).replace("\u2581", " ").strip() or "\u2581"
                 ax.text(
                     x,
                     y,
@@ -306,6 +313,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             examples_per_source: int = 2,
             vocoder: MelVocoder | None = None,
             intelligibility: IntelligibilityProbe | None = None,
+            prompt_fraction: float = 0.3,
     ) -> None:
         super().__init__(trainer, viz_steps, examples_per_source=examples_per_source)
         self.generation_steps = generation_steps
@@ -313,6 +321,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
         self.sway_coefficient = sway_coefficient
         self.seed = seed
         self.flat_f0_hz = flat_f0_hz
+        self.prompt_fraction = prompt_fraction
         self.vocoder = vocoder
         self.intelligibility = intelligibility
         if intelligibility is not None and vocoder is None:
@@ -339,13 +348,31 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             "flat_f0": {"f0": flat, "aperiodicity": aperiodicity, "log_f0_mean": flat_mean},
         }
 
+    def prompt_frames(self, mel_lengths: torch.Tensor) -> torch.Tensor:
+        return (mel_lengths.float() * self.prompt_fraction).long().clamp(min=1)
+
+    def prompted_variant(
+            self, decoder: SpeechDecoderModel, batch: dict[str, Any], device: torch.device,
+    ) -> dict[str, dict[str, Any]]:
+        if not decoder.config.infill_enabled:
+            return {}
+
+        mels, mel_lengths = decoder.frontend(batch["waveforms"].to(device), batch["waveform_lengths"].to(device))
+        prosody = self.prosody_variants(batch, device).get("true_f0", {})
+        return {"prompted": {**prosody, "prompt_mels": mels, "prompt_mel_lengths": self.prompt_frames(mel_lengths)}}
+
     def generate(
             self,
             decoder: SpeechDecoderModel,
             batch: dict[str, Any],
             device: torch.device,
+            prompted: bool = True,
     ) -> dict[str, SpeechDecoderGeneration]:
         speakers = decoder.speaker_vectors(batch["reference_waveforms"].to(device), batch["reference_lengths"].to(device))
+        variants = self.prosody_variants(batch, device)
+        if prompted:
+            variants |= self.prompted_variant(decoder, batch, device)
+
         return {
             name: decoder.generate(
                 batch["unit_ids"].to(device),
@@ -357,7 +384,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
                 sway_coefficient=self.sway_coefficient,
                 **prosody,
             )
-            for name, prosody in self.prosody_variants(batch, device).items()
+            for name, prosody in variants.items()
         }
 
     def real_clips(
@@ -402,6 +429,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             decoder.train(was_training)
 
         frame_seconds = model_config.hop_length / model_config.sample_rate
+        prompt_frames = self.prompt_frames(real_lengths)
         for name, generated in generations.items():
             l1s = []
             for i, item in enumerate(items):
@@ -409,7 +437,8 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
                 frames = int(torch.minimum(real_lengths[i], generated.mel_lengths[i]))
                 real_mel = real[i, :, :frames].float().cpu()
                 fake_mel = generated.mels[i, :, :frames].float().cpu()
-                l1 = float((fake_mel - real_mel).abs().mean())
+                start = min(int(prompt_frames[i]), frames - 1) if name == "prompted" else 0
+                l1 = float((fake_mel[:, start:] - real_mel[:, start:]).abs().mean())
                 l1s.append(l1)
 
                 self.trainer.metrics.add_figure(
@@ -440,7 +469,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             with self.trainer.accelerator.autocast():
                 return {
                     name: vocoder.clips(generated.mels, generated.mel_lengths)
-                    for name, generated in self.generate(decoder, batch, device).items()
+                    for name, generated in self.generate(decoder, batch, device, prompted=False).items()
                 }
 
         def fixed(batch: dict[str, Any]) -> dict[str, list[torch.Tensor]]:

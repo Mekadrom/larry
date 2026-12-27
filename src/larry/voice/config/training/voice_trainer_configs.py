@@ -75,6 +75,7 @@ class VocoderVizConfig(SpeechGenerationVizConfig):
 class SpeechDecoderVizConfig(SpeechGenerationVizConfig):
     cfg_scale: float = 2.0
     flat_f0_hz: float = 165.0
+    prompt_fraction: float = 0.3
     vocoder: PretrainedVocoderConfig | None = None
 
     def __post_init__(self) -> None:

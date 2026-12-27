@@ -31,11 +31,11 @@ def _source(name: str, seconds: list[float], with_f0: bool = False) -> Dataset:
     return Dataset.from_dict(columns)
 
 
-def _trainer(with_f0: bool = False) -> tuple[SpeechDecoderTrainer, WaveformRecordingMetrics]:
+def _trainer(with_f0: bool = False, **model_overrides: Any) -> tuple[SpeechDecoderTrainer, WaveformRecordingMetrics]:
     configs = source_configs(TTSSourceConfig)
     sources = [_source("a", [1.2, 0.6], with_f0), _source("b", [0.9], with_f0)]
     dataset = IndexedTTSDataset(configs, sources, [None, None], 16_000, random_references=False)
-    model = tiny_speech_decoder()
+    model = tiny_speech_decoder(**model_overrides)
     return eval_trainer(
         SpeechDecoderTrainer,
         model,
@@ -124,8 +124,10 @@ def test_viz_renders_true_flat_and_no_f0_versions_when_the_data_has_f0() -> None
     assert all(torch.isfinite(torch.tensor(v)) for v in metrics.scalars.values())
 
 
-def _vocalized_callback(with_f0: bool) -> tuple[SpeechDecoderVizCallback, WaveformRecordingMetrics]:
-    trainer, metrics = _trainer(with_f0=with_f0)
+def _vocalized_callback(
+        with_f0: bool, **model_overrides: Any,
+) -> tuple[SpeechDecoderVizCallback, WaveformRecordingMetrics]:
+    trainer, metrics = _trainer(with_f0=with_f0, **model_overrides)
     torch.manual_seed(1)
     vocoder = MelVocoder(LarryVocoder(TINY_VOCODER).eval(), steps=2)
     probe = echo_probe(trainer.eval_loader.dataset, ["a", "b"], trainer.make_collate_fn())
@@ -201,6 +203,46 @@ def test_random_references_never_pick_the_clip_itself_when_the_speaker_has_other
         for k in range(6):
             item = dataset[k]
             assert not torch.equal(item["reference_waveform"], item["waveform"])
+
+
+def test_infill_models_also_render_a_prompted_variant_that_keeps_the_real_prefix() -> None:
+    trainer, metrics = _trainer(with_f0=True, infill_enabled=True)
+    callback = SpeechDecoderVizCallback(trainer, viz_steps=10, generation_steps=2, prompt_fraction=0.5)
+    batch = _eval_batch(trainer)
+    decoder = trainer.unwrapped_model
+    real, real_lengths = decoder.frontend(batch["waveforms"], batch["waveform_lengths"])
+
+    with torch.no_grad():
+        prompted = callback.generate(decoder.eval(), batch, torch.device("cpu"))["prompted"]
+    prefix = int(callback.prompt_frames(real_lengths)[0])
+
+    assert torch.allclose(prompted.mels[0, :, :prefix], real[0, :, :prefix], atol=1e-5)
+    assert not torch.allclose(prompted.mels[0, :, prefix:prefix + 4], real[0, :, prefix:prefix + 4], atol=1e-3)
+
+    callback.viz(10)
+    assert "viz/prompted/mel_l1" in metrics.scalars
+    assert "viz/2/b/prompted/comparison" in metrics.figures
+
+
+def test_models_without_infill_render_no_prompted_variant() -> None:
+    trainer, metrics = _trainer(with_f0=True)
+
+    SpeechDecoderVizCallback(trainer, viz_steps=10, generation_steps=2).viz(10)
+
+    assert not any("prompted" in tag for tag in (*metrics.scalars, *metrics.figures))
+
+
+def test_intelligibility_skips_the_prompted_variant_whose_prefix_is_real_audio() -> None:
+    callback, metrics = _vocalized_callback(with_f0=True, infill_enabled=True)
+    recognizer = callback.intelligibility.recognizers[0]
+
+    callback.viz(10)
+    after_first = len(recognizer.batches)
+    callback.viz(20)
+
+    assert len(recognizer.batches) - after_first == 4 * 2
+    assert "viz/0/a/prompted/audio" in metrics.audio
+    assert not any("prompted" in tag for tag in metrics.scalars if tag.startswith("viz/intelligibility"))
 
 
 def test_viz_without_a_vocoder_cannot_score_intelligibility() -> None:
