@@ -154,9 +154,13 @@ class IndexedTTSDataset(IndexedSpeechDataset[TTSSourceConfig]):
             random_references: bool = True,
             seed: int = 0,
             process_index: int = 0,
+            samples_per_unit: int = 1280,
+            frames_per_unit: int = 4,
     ) -> None:
         super().__init__(configs, indexes, sources, sample_rate)
         self.reference_max_samples = max(1, int(reference_max_seconds * sample_rate))
+        self.samples_per_unit = samples_per_unit
+        self.frames_per_unit = frames_per_unit
         self.random_references = random_references
         self.random = WorkerRandom(seed, process_index)
         self.speaker_groups = [
@@ -174,21 +178,31 @@ class IndexedTTSDataset(IndexedSpeechDataset[TTSSourceConfig]):
         rng = self.random.get() if self.random_references else None
         partner = self.speaker_groups[source_idx].partner(row, rng)
         if partner == row:
-            reference = item["waveform"]
+            reference = item
         else:
             _, entry = self.entry(self.offsets[source_idx] + partner)
-            reference = bytes_to_waveforms(self.get_data(source_idx, entry)["bytes"], self.sample_rate)[0]
+            reference = self.format_example_dict(source_idx, entry, self.get_data(source_idx, entry))
 
-        item["reference_waveform"] = self.crop_reference(reference, rng)
+        item |= {f"reference_{key}": value for key, value in self.crop_reference(reference, rng).items()}
         return item
 
-    def crop_reference(self, waveform: torch.Tensor, rng: random.Random | None) -> torch.Tensor:
-        excess = waveform.shape[-1] - self.reference_max_samples
-        if excess <= 0:
-            return waveform
+    def crop_reference(self, example: dict[str, Any], rng: random.Random | None) -> dict[str, Any]:
+        waveform, units = example["waveform"], list(example["unit_ids"])
+        cropped: dict[str, Any] = {"waveform": waveform, "unit_ids": units}
+        cropped |= {key: example[key] for key in ("f0", "aperiodicity") if key in example}
+        if waveform.shape[-1] <= self.reference_max_samples:
+            return cropped
 
-        start = 0 if rng is None else rng.randrange(excess + 1)
-        return waveform[start:start + self.reference_max_samples]
+        n_units = max(1, self.reference_max_samples // self.samples_per_unit)
+        latest = max(0, min(len(units), waveform.shape[-1] // self.samples_per_unit) - n_units)
+        first = 0 if rng is None else rng.randint(0, latest)
+        cropped["waveform"] = waveform[first * self.samples_per_unit:(first + n_units) * self.samples_per_unit]
+        cropped["unit_ids"] = units[first:first + n_units]
+        for key in ("f0", "aperiodicity"):
+            if key in cropped:
+                cropped[key] = cropped[key][first * self.frames_per_unit:(first + n_units) * self.frames_per_unit]
+
+        return cropped
 
     def format_example_dict(self, source_idx: int, entry: dict[Any, Any], data: Any) -> dict[str, Any]:
         config = self.configs[source_idx]

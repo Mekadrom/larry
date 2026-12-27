@@ -9,6 +9,7 @@ from matplotlib.figure import Figure
 
 import larry.common.training.trainers as trainers
 from larry.common.model.masks import make_non_pad_mask
+from larry.common.model.padding import crop_padded
 from larry.common.training.viz_callbacks import pick_rows
 from larry.text.tokenizer.text_tokenizer import TextTokenizer
 from larry.voice.config.model.voice_model_configs import SpeechEncoderDecoderModelConfig
@@ -348,43 +349,104 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             "flat_f0": {"f0": flat, "aperiodicity": aperiodicity, "log_f0_mean": flat_mean},
         }
 
-    def prompt_frames(self, mel_lengths: torch.Tensor) -> torch.Tensor:
-        return (mel_lengths.float() * self.prompt_fraction).long().clamp(min=1)
+    def prompt_units(self, unit_id_lengths: torch.Tensor) -> torch.Tensor:
+        return (unit_id_lengths.float() * self.prompt_fraction).long().clamp(min=1)
 
-    def prompted_variant(
-            self, decoder: SpeechDecoderModel, batch: dict[str, Any], device: torch.device,
-    ) -> dict[str, dict[str, Any]]:
+    def real_offsets(self, name: str, batch: dict[str, Any], upsample: int) -> torch.Tensor:
+        unit_id_lengths = batch["unit_id_lengths"]
+        if name == "prompted":
+            return upsample * self.prompt_units(unit_id_lengths)
+
+        return torch.zeros_like(unit_id_lengths)
+
+    def prompted_variants(
+            self,
+            decoder: SpeechDecoderModel,
+            batch: dict[str, Any],
+            device: torch.device,
+            speakers: torch.Tensor,
+            sampling: dict[str, Any],
+            same_clip: bool = True,
+    ) -> dict[str, SpeechDecoderGeneration]:
         if not decoder.config.infill_enabled:
             return {}
 
-        mels, mel_lengths = decoder.frontend(batch["waveforms"].to(device), batch["waveform_lengths"].to(device))
-        prosody = self.prosody_variants(batch, device).get("true_f0", {})
-        return {"prompted": {**prosody, "prompt_mels": mels, "prompt_mel_lengths": self.prompt_frames(mel_lengths)}}
+        upsample = decoder.config.unit_upsample
+        units, unit_lengths = batch["unit_ids"].to(device), batch["unit_id_lengths"].to(device)
+        f0 = batch["f0"].to(device) if "f0" in batch else None
+        aperiodicity = batch["aperiodicity"].to(device) if "aperiodicity" in batch else None
+        stats = self.prosody_variants(batch, device).get("true_f0", {})
+        pitch = {key: stats[key] for key in ("log_f0_mean", "log_f0_spread") if key in stats}
+
+        mels, _ = decoder.frontend(batch["waveforms"].to(device), batch["waveform_lengths"].to(device))
+        split = self.prompt_units(unit_lengths)
+        rest = (unit_lengths - split).clamp(min=0)
+        frames = upsample * split
+        prosody: dict[str, Any] = {}
+        for key, values in (("f0", f0), ("aperiodicity", aperiodicity)):
+            if values is not None:
+                lengths = torch.minimum(upsample * rest, (values.shape[1] - frames).clamp(min=0))
+                prosody |= {f"prompt_{key}": values, key: crop_padded(values, frames, lengths)}
+
+        variants: dict[str, SpeechDecoderGeneration] = {}
+        if same_clip:
+            variants["prompted"] = decoder.continue_prompt(
+                units, split, mels, frames, crop_padded(units, split, rest), rest, speakers,
+                **sampling, **prosody, **(pitch if f0 is not None else {}),
+            )
+
+        if "reference_unit_ids" in batch:
+            reference_mels, reference_lengths = decoder.frontend(
+                batch["reference_waveforms"].to(device), batch["reference_lengths"].to(device)
+            )
+            prosody = {}
+            if f0 is not None and "reference_f0" in batch:
+                prosody = {"prompt_f0": batch["reference_f0"].to(device), "f0": f0, **pitch}
+                if aperiodicity is not None and "reference_aperiodicity" in batch:
+                    prosody |= {
+                        "prompt_aperiodicity": batch["reference_aperiodicity"].to(device),
+                        "aperiodicity": aperiodicity,
+                    }
+
+            variants["prompted_reference"] = decoder.continue_prompt(
+                batch["reference_unit_ids"].to(device),
+                batch["reference_unit_id_lengths"].to(device),
+                reference_mels,
+                reference_lengths,
+                units,
+                unit_lengths,
+                speakers,
+                **sampling,
+                **prosody,
+            )
+
+        return variants
 
     def generate(
             self,
             decoder: SpeechDecoderModel,
             batch: dict[str, Any],
             device: torch.device,
-            prompted: bool = True,
+            same_clip_prompt: bool = True,
     ) -> dict[str, SpeechDecoderGeneration]:
         speakers = decoder.speaker_vectors(batch["reference_waveforms"].to(device), batch["reference_lengths"].to(device))
-        variants = self.prosody_variants(batch, device)
-        if prompted:
-            variants |= self.prompted_variant(decoder, batch, device)
+        units, unit_lengths = batch["unit_ids"].to(device), batch["unit_id_lengths"].to(device)
+        generations = {
+            name: decoder.generate(units, unit_lengths, speakers, **self.sampling(device), **prosody)
+            for name, prosody in self.prosody_variants(batch, device).items()
+        }
+        generations |= self.prompted_variants(
+            decoder, batch, device, speakers, self.sampling(device), same_clip=same_clip_prompt,
+        )
 
+        return generations
+
+    def sampling(self, device: torch.device) -> dict[str, Any]:
         return {
-            name: decoder.generate(
-                batch["unit_ids"].to(device),
-                batch["unit_id_lengths"].to(device),
-                speakers,
-                steps=self.generation_steps,
-                cfg_scale=self.cfg_scale,
-                generator=torch.Generator(device=device).manual_seed(self.seed),
-                sway_coefficient=self.sway_coefficient,
-                **prosody,
-            )
-            for name, prosody in variants.items()
+            "steps": self.generation_steps,
+            "cfg_scale": self.cfg_scale,
+            "generator": torch.Generator(device=device).manual_seed(self.seed),
+            "sway_coefficient": self.sway_coefficient,
         }
 
     def real_clips(
@@ -429,16 +491,16 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             decoder.train(was_training)
 
         frame_seconds = model_config.hop_length / model_config.sample_rate
-        prompt_frames = self.prompt_frames(real_lengths)
         for name, generated in generations.items():
+            offsets = self.real_offsets(name, batch, decoder.config.unit_upsample)
             l1s = []
             for i, item in enumerate(items):
                 tag = f"viz/{i}/{self.source_name(item)}/{name}"
-                frames = int(torch.minimum(real_lengths[i], generated.mel_lengths[i]))
-                real_mel = real[i, :, :frames].float().cpu()
+                offset = int(offsets[i])
+                frames = max(1, min(int(real_lengths[i]) - offset, int(generated.mel_lengths[i])))
+                real_mel = real[i, :, offset:offset + frames].float().cpu()
                 fake_mel = generated.mels[i, :, :frames].float().cpu()
-                start = min(int(prompt_frames[i]), frames - 1) if name == "prompted" else 0
-                l1 = float((fake_mel[:, start:] - real_mel[:, start:]).abs().mean())
+                l1 = float((fake_mel - real_mel).abs().mean())
                 l1s.append(l1)
 
                 self.trainer.metrics.add_figure(
@@ -469,7 +531,7 @@ class SpeechDecoderVizCallback(SpeechEncoderDecoderVizCallback):
             with self.trainer.accelerator.autocast():
                 return {
                     name: vocoder.clips(generated.mels, generated.mel_lengths)
-                    for name, generated in self.generate(decoder, batch, device, prompted=False).items()
+                    for name, generated in self.generate(decoder, batch, device, same_clip_prompt=False).items()
                 }
 
         def fixed(batch: dict[str, Any]) -> dict[str, list[torch.Tensor]]:

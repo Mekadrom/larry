@@ -6,6 +6,7 @@ import torch
 from larry.common.config.model.model_configs import LarryConditionalEncoderBlockModuleConfig
 from larry.common.model.llm import LarryConditionalEncoderBlock
 from larry.common.model.norms import AdaLayerNormZero
+from larry.common.model.padding import concat_padded
 from larry.voice.config.criterion.voice_criterion_configs import SpeechDecoderCriterionConfig
 from larry.voice.criteria.flow_matching import SpeechDecoderCriterion
 from larry.voice.model.speaker_encoder import SpeakerReferenceEncoder
@@ -306,3 +307,40 @@ def test_generation_for_sampled_speakers_repeats_across_calls() -> None:
     first = generate()
     assert torch.isfinite(first).all()
     assert torch.equal(first, generate())
+
+
+def test_a_continuation_is_the_generated_tail_of_the_prompt_and_target_run_as_one_sequence() -> None:
+    model = tiny_speech_decoder(infill_enabled=True).eval()
+    batch = speech_decoder_batch()
+    speakers = speech_decoder_speakers(model, batch)
+    mels, mel_lengths = model.frontend(batch["waveforms"], batch["waveform_lengths"])
+    prompt_units = torch.tensor([5, 3])
+    units, unit_lengths = batch["unit_ids"][:, :10], torch.tensor([10, 7])
+
+    def sample() -> dict[str, Any]:
+        return {"steps": 2, "generator": torch.Generator().manual_seed(0)}
+
+    continuation = model.continue_prompt(
+        batch["unit_ids"], prompt_units, mels, mel_lengths, units, unit_lengths, speakers, **sample(),
+    )
+    joined, joined_lengths = concat_padded(batch["unit_ids"], prompt_units, units, unit_lengths)
+    whole = model.generate(
+        joined, joined_lengths, speakers, prompt_mels=mels, prompt_mel_lengths=4 * prompt_units, **sample(),
+    )
+
+    assert continuation.mel_lengths.tolist() == [40, 28]
+    assert torch.allclose(continuation.mels[0], whole.mels[0, :, 20:60], atol=1e-5)
+    assert torch.allclose(continuation.mels[1, :, :28], whole.mels[1, :, 12:40], atol=1e-5)
+    assert not continuation.mels[1, :, 28:].any()
+
+
+def test_a_continuation_needs_f0_for_both_parts_or_neither() -> None:
+    model = tiny_speech_decoder(infill_enabled=True).eval()
+    batch = speech_decoder_batch()
+    mels, mel_lengths = model.frontend(batch["waveforms"], batch["waveform_lengths"])
+
+    with pytest.raises(ValueError, match="f0"):
+        model.continue_prompt(
+            batch["unit_ids"], torch.tensor([5, 3]), mels, mel_lengths, batch["unit_ids"], torch.tensor([5, 5]),
+            None, steps=1, f0=torch.full((2, 20), 150.0),
+        )

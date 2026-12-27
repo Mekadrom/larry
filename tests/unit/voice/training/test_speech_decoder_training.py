@@ -180,20 +180,42 @@ def test_true_f0_viz_keeps_the_clips_own_pitch_while_true_contour_uses_the_predi
     assert torch.equal(variants["true_contour"]["f0"], variants["true_f0"]["f0"])
 
 
-def test_references_are_another_clip_of_the_same_speaker_and_crop_to_the_limit() -> None:
+def test_references_are_another_clip_of_the_same_speaker_cropped_on_the_unit_grid() -> None:
     configs = source_configs(TTSSourceConfig)
+    sources = [_source("a", [1.2, 0.6, 0.9, 0.5], with_f0=True), _source("b", [0.9], with_f0=True)]
     dataset = IndexedTTSDataset(
-        configs, [_source("a", [1.2, 0.6, 0.9, 0.5]), _source("b", [0.9])], [None, None], 16_000,
-        reference_max_seconds=0.7, random_references=False,
+        configs, sources, [None, None], 16_000, reference_max_seconds=0.7, random_references=False,
     )
 
     items = [dataset[k] for k in range(len(dataset))]
 
-    assert torch.equal(items[0]["reference_waveform"], items[2]["waveform"][:11_200])
-    assert torch.equal(items[2]["reference_waveform"], items[0]["waveform"][:11_200])
+    assert torch.equal(items[0]["reference_waveform"], items[2]["waveform"][:8 * 1280])
+    assert items[0]["reference_unit_ids"] == items[2]["unit_ids"][:8]
+    assert torch.equal(items[0]["reference_f0"], items[2]["f0"][:8 * 4])
     assert torch.equal(items[1]["reference_waveform"], items[3]["waveform"])
-    assert torch.equal(items[4]["reference_waveform"], items[4]["waveform"][:11_200])
+    assert items[1]["reference_unit_ids"] == items[3]["unit_ids"]
+    assert torch.equal(items[4]["reference_waveform"], items[4]["waveform"][:8 * 1280])
 
+
+def test_random_reference_crops_keep_audio_units_and_f0_aligned() -> None:
+    configs = source_configs(TTSSourceConfig)
+    dataset = IndexedTTSDataset(
+        configs, [_source("a", [2.0, 2.0, 2.0], with_f0=True), _source("b", [0.9])], [None, None], 16_000,
+        reference_max_seconds=0.5,
+    )
+    partner = dataset[2]
+    starts = set()
+
+    for _ in range(10):
+        item = dataset[0]
+        units = item["reference_unit_ids"]
+        start = next(i for i in range(len(partner["unit_ids"])) if partner["unit_ids"][i:i + len(units)] == units)
+        starts.add(start)
+        audio = partner["waveform"][start * 1280:(start + len(units)) * 1280]
+        assert torch.equal(item["reference_waveform"], audio)
+        assert torch.equal(item["reference_f0"], partner["f0"][start * 4:(start + len(units)) * 4])
+
+    assert len(starts) > 1
 
 def test_random_references_never_pick_the_clip_itself_when_the_speaker_has_others() -> None:
     configs = source_configs(TTSSourceConfig)
@@ -205,24 +227,23 @@ def test_random_references_never_pick_the_clip_itself_when_the_speaker_has_other
             assert not torch.equal(item["reference_waveform"], item["waveform"])
 
 
-def test_infill_models_also_render_a_prompted_variant_that_keeps_the_real_prefix() -> None:
+def test_infill_models_render_prompted_variants_that_return_only_the_continuation() -> None:
     trainer, metrics = _trainer(with_f0=True, infill_enabled=True)
     callback = SpeechDecoderVizCallback(trainer, viz_steps=10, generation_steps=2, prompt_fraction=0.5)
     batch = _eval_batch(trainer)
-    decoder = trainer.unwrapped_model
-    real, real_lengths = decoder.frontend(batch["waveforms"], batch["waveform_lengths"])
+    decoder = trainer.unwrapped_model.eval()
 
     with torch.no_grad():
-        prompted = callback.generate(decoder.eval(), batch, torch.device("cpu"))["prompted"]
-    prefix = int(callback.prompt_frames(real_lengths)[0])
+        generations = callback.generate(decoder, batch, torch.device("cpu"))
+    split = callback.prompt_units(batch["unit_id_lengths"])
 
-    assert torch.allclose(prompted.mels[0, :, :prefix], real[0, :, :prefix], atol=1e-5)
-    assert not torch.allclose(prompted.mels[0, :, prefix:prefix + 4], real[0, :, prefix:prefix + 4], atol=1e-3)
+    assert torch.equal(generations["prompted"].mel_lengths, 4 * (batch["unit_id_lengths"] - split))
+    assert torch.equal(generations["prompted_reference"].mel_lengths, 4 * batch["unit_id_lengths"])
 
     callback.viz(10)
-    assert "viz/prompted/mel_l1" in metrics.scalars
-    assert "viz/2/b/prompted/comparison" in metrics.figures
-
+    for name in ("prompted", "prompted_reference"):
+        assert f"viz/{name}/mel_l1" in metrics.scalars
+        assert f"viz/2/b/{name}/comparison" in metrics.figures
 
 def test_models_without_infill_render_no_prompted_variant() -> None:
     trainer, metrics = _trainer(with_f0=True)
@@ -232,7 +253,7 @@ def test_models_without_infill_render_no_prompted_variant() -> None:
     assert not any("prompted" in tag for tag in (*metrics.scalars, *metrics.figures))
 
 
-def test_intelligibility_skips_the_prompted_variant_whose_prefix_is_real_audio() -> None:
+def test_intelligibility_scores_the_reference_prompt_but_not_the_same_clip_continuation() -> None:
     callback, metrics = _vocalized_callback(with_f0=True, infill_enabled=True)
     recognizer = callback.intelligibility.recognizers[0]
 
@@ -240,10 +261,11 @@ def test_intelligibility_skips_the_prompted_variant_whose_prefix_is_real_audio()
     after_first = len(recognizer.batches)
     callback.viz(20)
 
-    assert len(recognizer.batches) - after_first == 4 * 2
-    assert "viz/0/a/prompted/audio" in metrics.audio
-    assert not any("prompted" in tag for tag in metrics.scalars if tag.startswith("viz/intelligibility"))
-
+    assert len(recognizer.batches) - after_first == 5 * 2
+    assert {"viz/0/a/prompted/audio", "viz/0/a/prompted_reference/audio"} <= set(metrics.audio)
+    scored = [tag for tag in metrics.scalars if tag.startswith("viz/intelligibility")]
+    assert any("prompted_reference" in tag for tag in scored)
+    assert not any("prompted" in tag.replace("prompted_reference", "") for tag in scored)
 
 def test_viz_without_a_vocoder_cannot_score_intelligibility() -> None:
     trainer, _ = _trainer()

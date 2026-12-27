@@ -351,6 +351,8 @@ class SpeechDecoderTrainer(
             random_references=not is_eval,
             seed=self.config.seed,
             process_index=PartialState().process_index,
+            samples_per_unit=self.unwrapped_model.config.hop_length * self.unwrapped_model.config.unit_upsample,
+            frames_per_unit=self.unwrapped_model.config.unit_upsample,
         )
 
     def make_collate_fn(self) -> Callable[..., dict[str, Any]] | None:

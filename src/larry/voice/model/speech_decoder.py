@@ -1,6 +1,6 @@
 import dataclasses
 import itertools
-from typing import cast
+from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
@@ -14,6 +14,7 @@ from larry.common.model.kv_cache import KVCache
 from larry.common.model.llm import LarryConditionalEncoderBlock, LarrySimpleEncoderBlock
 from larry.common.model.masks import make_non_pad_mask
 from larry.common.model.norms import AdaLayerNorm
+from larry.common.model.padding import concat_padded, crop_padded
 from larry.common.training.training_model import GenerationOutput
 from larry.voice.config.model.voice_model_configs import SpeechDecoderModelConfig
 from larry.voice.model.prosody import F0RangePredictor, F0Statistics, HarmonicConditioning
@@ -511,6 +512,63 @@ class SpeechDecoderModel(VoiceModel[SpeechDecoderModelConfig], PyTorchModelHubMi
             mels = torch.where(prompt_mask, context, mels)
 
         return SpeechDecoderGeneration(mels=self.denormalize(mels) * mask.unsqueeze(1), mel_lengths=lengths)
+
+    def continue_prompt(
+            self,
+            prompt_unit_ids: torch.Tensor,
+            prompt_unit_lengths: torch.Tensor,
+            prompt_mels: torch.Tensor,
+            prompt_mel_lengths: torch.Tensor,
+            unit_ids: torch.Tensor,
+            unit_id_lengths: torch.Tensor,
+            speaker_vectors: torch.Tensor | None,
+            steps: int,
+            prompt_f0: torch.Tensor | None = None,
+            prompt_aperiodicity: torch.Tensor | None = None,
+            f0: torch.Tensor | None = None,
+            aperiodicity: torch.Tensor | None = None,
+            **generate_kwargs: Any,
+    ) -> SpeechDecoderGeneration:
+        if (f0 is None) != (prompt_f0 is None):
+            raise ValueError("pass f0 for both the prompt and the continuation, or for neither")
+
+        if (aperiodicity is None) != (prompt_aperiodicity is None):
+            raise ValueError("pass aperiodicity for both the prompt and the continuation, or for neither")
+
+        upsample = self.config.unit_upsample
+        prompt_units = torch.minimum(prompt_unit_lengths, prompt_mel_lengths // upsample)
+        prompt_frames = upsample * prompt_units
+        units, lengths = concat_padded(prompt_unit_ids, prompt_units, unit_ids, unit_id_lengths)
+        frames = upsample * unit_id_lengths
+        widest = int(prompt_frames.max())
+        if f0 is not None and prompt_f0 is not None:
+            f0, _ = concat_padded(
+                self.fit_frames(prompt_f0, widest), prompt_frames, f0, frames.clamp(max=f0.shape[1]),
+            )
+
+        if aperiodicity is not None and prompt_aperiodicity is not None:
+            aperiodicity, _ = concat_padded(
+                self.fit_frames(prompt_aperiodicity, widest),
+                prompt_frames,
+                aperiodicity,
+                frames.clamp(max=aperiodicity.shape[1]),
+            )
+
+        generated = self.generate(
+            units,
+            lengths,
+            speaker_vectors,
+            steps,
+            prompt_mels=prompt_mels,
+            prompt_mel_lengths=prompt_frames,
+            f0=f0,
+            aperiodicity=aperiodicity,
+            **generate_kwargs,
+        )
+        continuation = (generated.mel_lengths - prompt_frames).clamp(min=0)
+        return SpeechDecoderGeneration(
+            mels=crop_padded(generated.mels, prompt_frames, continuation, dim=-1), mel_lengths=continuation,
+        )
 
 
 class SpeechDecoderStream:

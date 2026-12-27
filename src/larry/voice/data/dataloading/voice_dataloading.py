@@ -172,7 +172,12 @@ class SpeechDecoderCollator:
             "reference_waveforms": pad_sequence(references, batch_first=True),
             "reference_lengths": torch.tensor([len(r) for r in references]),
         }
-        for key in ("f0", "aperiodicity"):
+        if all("reference_unit_ids" in item for item in items):
+            reference_units = [torch.tensor(item["reference_unit_ids"], dtype=torch.long) for item in items]
+            batch["reference_unit_ids"] = pad_sequence(reference_units, batch_first=True)
+            batch["reference_unit_id_lengths"] = torch.tensor([len(units) for units in reference_units])
+
+        for key in ("f0", "aperiodicity", "reference_f0", "reference_aperiodicity"):
             if all(key in item for item in items):
                 batch[key] = pad_sequence([item[key] for item in items], batch_first=True)
 
