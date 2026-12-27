@@ -58,12 +58,14 @@ def test_only_public_domain_artworks_with_an_image_are_kept(tmp_path: Path) -> N
     assert (row["artwork_type"], row["term_titles"]) == ("Vessel", ["porcelain"])
 
 
-def test_images_are_requested_at_the_sites_width_unless_already_narrower(tmp_path: Path) -> None:
+def test_images_are_requested_at_the_sites_width_and_narrower_ones_are_left_out(tmp_path: Path) -> None:
     narrow = _artwork(2, thumbnail={"width": 600, "height": 900})
-    rows = {r["artwork_id"]: r for r in metadata_rows(_provider(tmp_path, [_artwork(1), narrow]))}
+    exact = _artwork(3, thumbnail={"width": 843, "height": 900})
+    rows = {r["artwork_id"]: r for r in metadata_rows(_provider(tmp_path, [_artwork(1), narrow, exact]))}
 
+    assert set(rows) == {1, 3}
     assert rows[1]["image_url"] == f"{IIIF}/img-1/full/843,/0/default.jpg"
-    assert rows[2]["image_url"] == f"{IIIF}/img-2/full/600,/0/default.jpg"
+    assert rows[3]["image_url"] == f"{IIIF}/img-3/full/843,/0/default.jpg"
 
 
 def test_alternate_images_are_opt_in(tmp_path: Path) -> None:

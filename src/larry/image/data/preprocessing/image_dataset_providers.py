@@ -498,6 +498,9 @@ class ArtInstituteOfChicagoCachedDatasetProvider(
         for image_id, is_alt in image_ids:
             width = None if is_alt else thumbnail.get("width")
             height = None if is_alt else thumbnail.get("height")
+            if width is not None and width < self.config.image_width:
+                continue
+
             yield {
                 "id": image_id,
                 "license": License.PUBLIC_DOMAIN,
