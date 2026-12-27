@@ -6,7 +6,7 @@ dataset:
   type: MetMuseumCachedDatasetConfig
   download_extract_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/met_museum-normalized/
   cache_dir: /mnt/nasbro/hdd/archive/intermediates/normalized/image/met_museum-normalized/
-  min_request_interval: 0.25
+  min_request_interval: 1.0
 pipeline:
 #  prune_do_not_train:
 #    type: DoNotTrainPrunerConfig
