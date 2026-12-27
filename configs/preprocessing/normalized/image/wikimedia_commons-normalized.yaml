@@ -4,8 +4,8 @@ preprocessor:
       - id
 dataset:
   type: WikimediaCommonsCachedDatasetConfig
-  download_extract_cache_dir: /home/zadar/.cache/larry/download_extract/normalized/image/wikimedia_commons-normalized/
-  cache_dir: /home/zadar/.cache/larry/intermediates/normalized/image/wikimedia_commons-normalized/
+  download_extract_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/wikimedia_commons-normalized/
+  cache_dir: /mnt/nasbro/hdd/archive/intermediates/normalized/image/wikimedia_commons-normalized/
   dump_date: "20261019"
   licenses:
     - Q6938433
@@ -34,7 +34,7 @@ pipeline:
     bearer_token_hosts:
       - wikimedia.org
     filter_null_outputs: true
-    download_cache_dir: /mnt/nasbro/hdd/archive/wikimedia-commons/images/
+    download_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/wikimedia_commons-normalized/images/
   resize_images:
     type: ImageResizingMapperConfig
     batch_size: 64

@@ -4,8 +4,8 @@ preprocessor:
       - id
 dataset:
   type: EuropeanaCachedDatasetConfig
-  download_extract_cache_dir: /home/zadar/.cache/larry/download_extract/normalized/image/europeana-normalized/
-  cache_dir: /home/zadar/.cache/larry/intermediates/normalized/image/europeana-normalized/
+  download_extract_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/europeana-normalized/
+  cache_dir: /mnt/nasbro/hdd/archive/intermediates/normalized/image/europeana-normalized/
   api_key_file: ~/.config/larry/europeana_api_key
   excluded_providers:
     - Rijksmuseum
@@ -31,7 +31,7 @@ pipeline:
     writer_batch_size: 32
     busy_wait: 0.2
     filter_null_outputs: true
-    download_cache_dir: /home/zadar/.cache/larry/download_extract/normalized/image/europeana-normalized/images/
+    download_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/europeana-normalized/images/
   resize_images:
     type: ImageResizingMapperConfig
     batch_size: 64

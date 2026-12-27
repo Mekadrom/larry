@@ -4,7 +4,7 @@ preprocessor:
       - id
 dataset:
   type: DefaultDatasetConfig
-  path: /home/zadar/.cache/larry/datasets/normalized/image/wikimedia_commons-normalized/
+  path: /mnt/nasbro/hdd/archive/datasets/normalized/image/wikimedia_commons-normalized/
   name: ~
   split: ~
   cache_dir: /home/zadar/.cache/larry/intermediates/index/image/vae/wikimedia_commons-index-vae/

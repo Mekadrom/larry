@@ -12,6 +12,7 @@ from larry.common.config.data.preprocessing.dataset_configs import (
     FilteredMetadataCachedDatasetConfig,
     PagedApiCachedDatasetConfig,
 )
+from larry.common.data import metadata_dataset_providers
 from larry.common.data.metadata_dataset_providers import (
     FilteredMetadataCachedDatasetProvider,
     PagedApiCachedDatasetProvider,
@@ -227,3 +228,29 @@ def test_api_keys_can_come_from_a_file_when_the_environment_has_none(
     assert _pages(tmp_path, api_key_env_var="LARRY_TEST_API_KEY", api_key_file=str(key_file)).api_key == "from-file"
     monkeypatch.setenv("LARRY_TEST_API_KEY", "from-env")
     assert _pages(tmp_path, api_key_env_var="LARRY_TEST_API_KEY", api_key_file=str(key_file)).api_key == "from-env"
+
+
+def _http_error(status: int, retry_after: str | None = None) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    if retry_after is not None:
+        response.headers["Retry-After"] = retry_after
+    return requests.HTTPError(f"{status}", response=response)
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_blocks_and_rate_limits_back_off_longer_and_honour_retry_after(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    provider = _pages(tmp_path, retry_backoff=1.0, rate_limit_backoff=300.0)
+    slept: list[float] = []
+    monkeypatch.setattr(metadata_dataset_providers.time, "sleep", slept.append)
+    errors = [_http_error(status), _http_error(status, "45"), _http_error(500)]
+
+    def request() -> str:
+        if errors:
+            raise errors.pop(0)
+        return "ok"
+
+    assert provider.call(request) == "ok"
+    assert slept == [300.0, 45.0, 3.0]

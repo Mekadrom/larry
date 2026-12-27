@@ -18,7 +18,7 @@ from larry.common.config.data.preprocessing.dataset_configs import (
 )
 from larry.common.data.cached_dataset_providers import CachedDatasetProvider
 from larry.common.data.licenses import License
-from larry.common.data.utils import bot_user_agent
+from larry.common.data.utils import bot_user_agent, retry_after_seconds
 
 
 class FilteredMetadataCachedDatasetProvider[C: FilteredMetadataCachedDatasetConfig = FilteredMetadataCachedDatasetConfig](
@@ -283,6 +283,9 @@ class PagedApiCachedDatasetProvider[C: PagedApiCachedDatasetConfig = PagedApiCac
                     raise RuntimeError(f"request failed after {attempt} attempts ({reason})") from None
 
                 delay = self.config.retry_backoff * attempt
+                if response is not None and response.status_code in (403, 429):
+                    delay = retry_after_seconds(response, default=self.config.rate_limit_backoff * attempt)
+
                 self.log.warning(f"request failed ({reason}); retry {attempt} in {delay:.0f}s")
                 time.sleep(delay)
 

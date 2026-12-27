@@ -9,7 +9,7 @@ import requests
 
 from larry.common.config.data.downloader_configs import MultiFileDownloaderConfig, SingleFileDownloaderConfig
 from larry.common.data.downloaders import MultiFileDownloader, SingleFileDownloader
-from larry.common.data.preprocessing.url_mappers import UrlMapper
+from larry.common.data.utils import retry_after_seconds
 
 
 def _downloader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes) -> SingleFileDownloader:
@@ -60,11 +60,11 @@ def test_retry_after_accepts_delay_seconds_and_http_dates() -> None:
     )
     long_ago = "Wed, 21 Oct 2015 07:28:00 GMT"
 
-    assert UrlMapper._retry_after_seconds(response("120"), default=60.0) == 120.0
-    assert 25.0 < UrlMapper._retry_after_seconds(response(in_thirty), default=60.0) <= 30.0
-    assert UrlMapper._retry_after_seconds(response(long_ago), default=60.0) == 0.0
-    assert UrlMapper._retry_after_seconds(response("soon"), default=60.0) == 60.0
-    assert UrlMapper._retry_after_seconds(response(None), default=7.0) == 7.0
+    assert retry_after_seconds(response("120"), default=60.0) == 120.0
+    assert 25.0 < retry_after_seconds(response(in_thirty), default=60.0) <= 30.0
+    assert retry_after_seconds(response(long_ago), default=60.0) == 0.0
+    assert retry_after_seconds(response("soon"), default=60.0) == 60.0
+    assert retry_after_seconds(response(None), default=7.0) == 7.0
 
 
 def _multi_downloader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MultiFileDownloader:

@@ -131,6 +131,7 @@ class PagedApiCachedDatasetConfig(FilteredMetadataCachedDatasetConfig, ABC):
     request_timeout: float = 60.0
     max_retries: int = 5
     retry_backoff: float = 30.0
+    rate_limit_backoff: float = 300.0
 
     def downloader_configs(self) -> Sequence[tuple[str, DownloaderConfig]]:
         return []

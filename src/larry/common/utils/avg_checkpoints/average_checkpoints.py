@@ -1,5 +1,4 @@
-"""
-General utility script for taking a range or list of checkpoint directories for any larry model, averaging each of the
+"""General utility script for taking a range or list of checkpoint directories for any larry model, averaging each of the
 parameter tensors between them, and then saving the averaged checkpoint to the specified directory.
 """
 import os

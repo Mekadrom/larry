@@ -1,3 +1,5 @@
+import datetime
+import email.utils
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -62,3 +64,24 @@ def features_of(dataset: Dataset | DatasetDict) -> Features:
 
 def bot_user_agent(name: str) -> str:
     return f"{name}-bot/1.0 (https://github.com/Mekadrom; dataset research) python-requests/{requests.__version__}"
+
+
+def retry_after_seconds(response: requests.Response, default: float) -> float:
+    """Seconds to wait from a ``Retry-After`` header given as delay-seconds or an HTTP-date, else ``default``."""
+    retry_after = response.headers.get("Retry-After")
+    if retry_after is None:
+        return default
+
+    try:
+        return max(0.0, float(retry_after))
+    except ValueError:
+        pass
+
+    try:
+        retry_at = email.utils.parsedate_to_datetime(retry_after)
+    except (TypeError, ValueError):
+        return default
+
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=datetime.UTC)
+    return max(0.0, (retry_at - datetime.datetime.now(datetime.UTC)).total_seconds())

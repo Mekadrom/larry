@@ -17,7 +17,7 @@
     <option name="RUN_TOOL" value="true" />
     <option name="RUN_AS_SCRIPT" value="false" />
     <option name="SCRIPT_NAME" value=".venv/bin/preprocessing" />
-    <option name="PARAMETERS" value="-f configs/preprocessing/normalized/image/europeana-normalized.yaml --output_dir ~/.cache/larry/datasets/normalized/image/europeana-normalized --clean" />
+    <option name="PARAMETERS" value="-f configs/preprocessing/normalized/image/europeana-normalized.yaml --output_dir /mnt/nasbro/hdd/archive/datasets/normalized/image/europeana-normalized" />
     <option name="SHOW_COMMAND_LINE" value="false" />
     <option name="EMULATE_TERMINAL" value="false" />
     <option name="MODULE_MODE" value="false" />
