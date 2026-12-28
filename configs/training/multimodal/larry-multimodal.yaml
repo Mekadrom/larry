@@ -50,5 +50,5 @@ trainer:
   eval_steps: 2000
   viz_steps: 2000
   mixture_config:
-    max_batch_tokens: 16384
+    max_batch_tokens: 8192
     pool_size: 30000
