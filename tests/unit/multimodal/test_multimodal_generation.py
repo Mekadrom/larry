@@ -391,3 +391,31 @@ def test_generate_kwargs_strip_a_rows_padding(collator: PretrainingMultimodalCol
     assert image_row["voice_unit_ids"] is None and image_row["images"].shape == (1, 3, 2, 4)
     assert ScriptedGenerator(model, [eos], []).run(**image_row).finished
     assert ScriptedGenerator(model, [eos], []).run(**voice_row).finished
+
+
+def test_repetition_aware_sampling_replaces_a_unit_already_frequent_in_the_window(
+        collator: PretrainingMultimodalCollator,
+) -> None:
+    model = tiny_model(collator, **voice_configs(1))
+    prompt = prompt_ids(collator, "say this", P.BOV)
+    eos = special(collator, P.EOS)
+    ras = {"voice_ras_window": 10, "voice_ras_tau": 0.1, "generator": torch.Generator().manual_seed(0)}
+
+    plain = ScriptedGenerator(model, [eos], [4, 4, 4, 4, N_UNITS]).run(prompt)
+    resampled = ScriptedGenerator(model, [eos], [4, 4, 4, 4, N_UNITS], **ras).run(prompt)
+
+    assert plain.voice_unit_ids[0].tolist() == [4, 4, 4, 4]
+    units = resampled.voice_unit_ids[0].tolist()
+    assert units[0] == 4 and len(units) == 4 and 4 not in units[1:]
+
+
+def test_repetition_aware_sampling_keeps_rare_units_and_never_bans_the_end_of_voice(
+        collator: PretrainingMultimodalCollator,
+) -> None:
+    model = tiny_model(collator, **voice_configs(1))
+    generator = ScriptedGenerator(model, [], [4, 5, N_UNITS], voice_ras_window=4, voice_ras_tau=0.5)
+    logits = torch.zeros(N_UNITS + 1)
+
+    assert generator.voice_unit(logits, [4, 1, 2, 3], N_UNITS) == 4
+    assert generator.voice_unit(logits, [5, 5, 1, 2], N_UNITS) != 5
+    assert generator.voice_unit(logits, [N_UNITS] * 4, N_UNITS) == N_UNITS

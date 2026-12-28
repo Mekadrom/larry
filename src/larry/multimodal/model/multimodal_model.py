@@ -1114,6 +1114,9 @@ class LarryMultimodalGenerationConfig:
     temperature: float = 1.0
     top_k: int | None = None
     voice_temperature: float = 1.0
+    voice_ras_window: int = 0
+    voice_ras_tau: float = 0.1
+    voice_ras_temperature: float | None = None
     image_size: tuple[int, int] | None = None  # (width, height) of generated latents
     image_steps: int = 32
     image_cfg_scale: float = 1.0
@@ -1162,6 +1165,22 @@ class LarryMultimodalGenerator:
         positions = self.model.trunk_position_ids(history)[:, -len(chunk):].clone()
         positions[..., 0] -= self.offset
         return positions
+
+    def voice_unit(self, logits: torch.Tensor, recent: list[int], eov_class: int) -> int:
+        unit = self.sample(logits, "voice")
+        window, tau = self.config.voice_ras_window, self.config.voice_ras_tau
+        if window <= 0 or tau <= 0.0 or unit == eov_class:
+            return unit
+
+        if recent[-window:].count(unit) < window * tau:
+            return unit
+
+        temperature = self.config.voice_ras_temperature
+        if temperature is None or temperature <= 0.0:
+            temperature = self.config.voice_temperature if self.config.voice_temperature > 0.0 else 1.0
+
+        resample = (logits.float() / temperature).index_fill(0, torch.tensor([unit], device=logits.device), float("-inf"))
+        return int(torch.multinomial(resample.softmax(dim=-1), 1, generator=self.config.generator))
 
     def step(self, chunk: list[int], is_synthesis: bool, **media: torch.Tensor | None) -> LarryMultimodalEncoding:
         encoding = self.model.encode(
@@ -1229,7 +1248,7 @@ class LarryMultimodalGenerator:
                 group_states = self.model.voice_coda.group_states(state, previous, unit_embeddings)
                 logits = self.model.voice_coda.head(group_states[0, -1], unit_embeddings)
                 group_logits.append(logits)
-                group.append(self.sample(logits, "voice"))
+                group.append(self.voice_unit(logits, units + group, eov_class))
 
             if self.config.record:
                 self.voice_logits.append(torch.stack(group_logits))

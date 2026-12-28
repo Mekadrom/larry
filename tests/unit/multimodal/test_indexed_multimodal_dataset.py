@@ -12,6 +12,7 @@ from larry.multimodal.data.dataloading.indexed_multimodal_dataset import Indexed
 from tests.helpers.common import write_parquet_split
 from tests.helpers.multimodal_builders import TEXTS, UNITS, task_columns, write_sources
 
+
 def load(configs: list[MultimodalSourceConfig], **kwargs: Any) -> IndexedMultimodalDataset:
     indexes = [load_index(config) for config in configs]
     return IndexedMultimodalDataset(configs, indexes, [load_source(config) for config in configs], **kwargs)

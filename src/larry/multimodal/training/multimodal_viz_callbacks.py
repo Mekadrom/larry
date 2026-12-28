@@ -141,7 +141,7 @@ class UnitVocalizer:
     def audio(self, units: torch.Tensor, prosody: VoiceProsody | None = None) -> Vocalization:
         generator = torch.Generator(device=self.device).manual_seed(self.config.seed)
         unit_ids = units.to(self.device)[None]
-        flat: dict[str, torch.Tensor] = {}
+        flat: dict[str, Any] = {}
         if prosody is not None:
             voiced = (prosody.voiced > 0.5).float()[None].to(self.device)
             flat = {
@@ -233,6 +233,9 @@ class MultimodalTaskVizCallback(VizCallback, ABC):
             "max_new_positions": self.config.max_new_tokens,
             "temperature": 0.0,
             "voice_temperature": self.config.voice_temperature,
+            "voice_ras_window": self.config.voice_ras_window,
+            "voice_ras_tau": self.config.voice_ras_tau,
+            "voice_ras_temperature": self.config.voice_ras_temperature,
             "generator": torch.Generator(device=self.device).manual_seed(self.config.seed),
             **config,
         })

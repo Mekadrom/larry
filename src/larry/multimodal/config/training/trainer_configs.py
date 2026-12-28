@@ -12,7 +12,10 @@ from larry.multimodal.config.data.data_configs import MultimodalMixtureConfig
 class MultimodalVizConfig(Config):
     examples_per_source: int = 2
     max_new_tokens: int = 48
-    voice_temperature: float = 0.8
+    voice_temperature: float = 0.6
+    voice_ras_window: int = 10
+    voice_ras_tau: float = 0.1
+    voice_ras_temperature: float | None = 1.0
     # generated units run this many times the reference's groups, plus slack, before being cut off
     voice_length_budget: float = 1.5
     image_steps: int = 16
