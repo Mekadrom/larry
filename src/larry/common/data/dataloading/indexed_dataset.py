@@ -62,6 +62,24 @@ def arrow_column(dataset: HFDataset, name: str) -> pa.ChunkedArray:
     return cast(pa.Table, dataset.select_columns([name]).with_format("arrow")[:]).column(name)
 
 
+def large_offset_type(data_type: pa.DataType) -> pa.DataType:
+    if pa.types.is_string(data_type):
+        return pa.large_string()
+
+    if pa.types.is_binary(data_type):
+        return pa.large_binary()
+
+    if pa.types.is_list(data_type):
+        return pa.large_list(large_offset_type(data_type.value_type))
+
+    return data_type
+
+
+def with_large_offsets(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    large = large_offset_type(column.type)
+    return column if large == column.type else column.cast(large)
+
+
 def indexed_column(index: HFDataset, source: HFDataset | None, name: str) -> pa.ChunkedArray:
     if name in index.column_names:
         return arrow_column(index, name)
@@ -69,7 +87,7 @@ def indexed_column(index: HFDataset, source: HFDataset | None, name: str) -> pa.
     if source is None:
         raise KeyError(f"column {name!r} is not in the index and there is no source to read it from")
 
-    return arrow_column(source, name).take(arrow_column(index, "row"))
+    return with_large_offsets(arrow_column(source, name)).take(arrow_column(index, "row"))
 
 
 class IndexedDataset[S: DatasetSourceConfig = DatasetSourceConfig](Dataset[dict[str, Any]], ABC):
