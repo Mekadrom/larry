@@ -4,19 +4,16 @@ import logging
 import gradio as gr
 import numpy as np
 import torch
-import torchaudio.functional as AF
 from matplotlib.figure import Figure
 
 from larry.common.utils import reexec_with_hash_seed, set_seed_everywhere
 from larry.common.utils.init_helpers import import_submodules
 from larry.voice.config.evaluation.evaluation_configs import PretrainedVocoderConfig
+from larry.voice.evaluation.gradio.audio import gradio_waveform
 from larry.voice.evaluation.vocoding import MelVocoder
 from larry.voice.training.voice_viz_callbacks import VoiceVizCallback
 
 log = logging.getLogger(__name__)
-
-PCM_SCALES = {np.dtype(np.int16): 32768.0, np.dtype(np.int32): 2147483648.0}
-
 
 class VocoderInterface:
     def __init__(self, model: MelVocoder, device: torch.device) -> None:
@@ -24,18 +21,7 @@ class VocoderInterface:
         self.device = device
 
     def waveform(self, audio: tuple[int, np.ndarray] | None) -> torch.Tensor:
-        if audio is None:
-            raise gr.Error("record or upload some audio first")
-
-        sample_rate, samples = audio
-        waveform = torch.from_numpy(samples.astype(np.float32) / PCM_SCALES.get(samples.dtype, 1.0))
-        if waveform.dim() == 2:
-            waveform = waveform.mean(dim=1)
-
-        if sample_rate != self.model.sample_rate:
-            waveform = AF.resample(waveform, sample_rate, self.model.sample_rate)
-
-        return waveform
+        return gradio_waveform(audio, self.model.sample_rate)
 
     @torch.inference_mode()
     def infer(self, audio: tuple[int, np.ndarray] | None) -> tuple[Figure, tuple[int, np.ndarray]]:

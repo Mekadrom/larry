@@ -33,6 +33,10 @@ def _lazy_get_vae(key: str, device: torch.device) -> ImageVAE:
     return _VAES[key]
 
 
+def decode_rgb(content: bytes) -> torch.Tensor:
+    return decode_image(torch.frombuffer(bytearray(content), dtype=torch.uint8), mode=ImageReadMode.RGB)
+
+
 class UrlImageMapper(UrlMapper[EncodedImage, UrlImageMapperConfig]):
     """Implementation of ``UrlMapper`` meant for downloading images, maps to an undecoded image feature type column."""
 
@@ -43,6 +47,7 @@ class UrlImageMapper(UrlMapper[EncodedImage, UrlImageMapperConfig]):
     def validate_content(self, example: str, content: bytes) -> None:
         """Validates that the content defines a real image without actually decoding it. Will raise if not."""
         Image.open(io.BytesIO(content)).verify()
+        decode_rgb(content)
 
     def extract_content(self, example: str, content: bytes) -> EncodedImage:
         """Returns the wrapper type for images in preprocessing pipelines as (bytes, path)."""
@@ -83,7 +88,12 @@ class ImageResizingMapper(SingleColumnMapper[EncodedImage | None, EncodedImage |
         if example is None:
             return None
 
-        image = decode_image(torch.frombuffer(bytearray(example["bytes"]), dtype=torch.uint8), mode=ImageReadMode.RGB)
+        try:
+            image = decode_rgb(example["bytes"])
+        except RuntimeError:
+            self.log.warning(f"could not decode the image from {example['path']}; dropping it", exc_info=True)
+            return None
+
         encoded = encode_jpeg(self.transform(image), quality=95)
         assert isinstance(encoded, torch.Tensor)
         return EncodedImage(bytes=encoded.cpu().numpy().tobytes(), path=example["path"])
