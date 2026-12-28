@@ -1,4 +1,4 @@
 trainer:
   viz:
-    speech_decoder_model_path: /home/zadar/.cache/larry/models/voice/larry-speech-decoder/
+    speech_decoder_model_path: /home/zadar/.cache/larry/models/voice/larry-speech-decoder/v1/
     vocoder_model_path: /home/zadar/.cache/larry/models/voice/larry-vocoder/v1/

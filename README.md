@@ -102,41 +102,38 @@ criteria for TTS and/or ASR. Total is ~40,252.8 hours of training data and ~206.
 All image data will be filtered by per-image licenses where necessary. Totals are images after preprocessing; the
 in-progress sources show the records left after license filtering, before images are downloaded.
 
-Pretrain, preprocessed (~1,584,659 images):
+Pretrain, preprocessed (~2M images):
 
-| Dataset                                         |  Images |
+| Dataset                                         | Images  |
 |-------------------------------------------------|---------|
 | Rijksmuseum                                     | 699,805 |
+| Smithsonian Open Access (CC0), insects          | 330,523 |
 | Smithsonian Open Access (CC0), invertebrates    | 241,936 |
 | Smithsonian Open Access (CC0), museums          | 192,530 |
 | Smithsonian Open Access (CC0), paleobiology     | 142,470 |
-| Te Papa                                         |  85,283 |
-| COCO 2017                                       |  41,919 |
-| Cleveland CC0 print images                      |  40,642 |
-| National Gallery of Denmark (SMK)               |  39,498 |
-| NASA Image Library                              |  28,447 |
-| Smithsonian Open Access (CC0), mineral sciences |  28,269 |
-| DOCCI                                           |  14,847 |
-| Smithsonian Open Access (CC0), education        |  12,205 |
-| Smithsonian Open Access (CC0), herpetology      |   8,513 |
-| Smithsonian Open Access (CC0), archives         |   8,295 |
+| Te Papa                                         | 85,283  |
+| Art Institute of Chicago                        | 56,841  |
+| COCO 2017                                       | 41,919  |
+| Cleveland CC0 print images                      | 40,642  |
+| National Gallery of Denmark (SMK)               | 39,498  |
+| NASA Image Library                              | 28,447  |
+| Smithsonian Open Access (CC0), mineral sciences | 28,269  |
+| DOCCI                                           | 14,847  |
+| Smithsonian Open Access (CC0), education        | 12,205  |
+| Smithsonian Open Access (CC0), herpetology      | 8,513   |
+| Smithsonian Open Access (CC0), archives         | 8,295   |
 
 Pretrain, downloading:
 
-| Dataset                                           | Records    |
-|---------------------------------------------------|------------|
-| Wikimedia Commons (PD/CC0)                        | 27,518,191 |
-| Europeana (PD/CC0 rights subset)                  | 3,496,627  |
-| Art institute of Chicago dump - ip banned for now | 59,000     |
-
-Pretrain, pipeline not yet run:
-
-- Smithsonian Open Access (CC0), insects
+| Dataset                          | Records    |
+|----------------------------------|------------|
+| Wikimedia Commons (PD/CC0)       | 27,518,191 |
+| Europeana (PD/CC0 rights subset) | 3,496,627  |
+| The Met Open Access              | 260,503    |
 
 Pretrain, planned (not yet vetted):
 
 - Museums Victoria of Melbourne
-- The Met Open Access
 - Library of Congress "Free to Use"
 - NOAA, USGS, etc. (government image data)
 - National Gallery of Art Open Data
