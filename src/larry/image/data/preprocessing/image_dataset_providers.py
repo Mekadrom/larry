@@ -31,6 +31,7 @@ from larry.image.config.preprocessing.image_dataset_configs import (
     ArtInstituteOfChicagoCachedDatasetConfig,
     EuropeanaCachedDatasetConfig,
     FinnishNationalGalleryCachedDatasetConfig,
+    GettyMuseumCachedDatasetConfig,
     GoogleDOCCIMediaCachedDatasetConfig,
     MetMuseumCachedDatasetConfig,
     NASAImageLibraryCachedDatasetConfig,
@@ -1454,3 +1455,131 @@ class FinnishNationalGalleryCachedDatasetProvider(
         for artwork in self.artworks():
             yield from self.records(artwork)
 
+
+
+class GettyMuseumCachedDatasetProvider(PagedApiCachedDatasetProvider[GettyMuseumCachedDatasetConfig]):
+    CC0: ClassVar[str] = "http://creativecommons.org/publicdomain/zero/1.0/"
+    OBJECTS_QUERY: ClassVar[str] = (
+        "SELECT DISTINCT ?obj ?man WHERE { "
+        "?obj <http://www.cidoc-crm.org/cidoc-crm/P129i_is_subject_of> ?man . "
+        "FILTER(STRSTARTS(STR(?man), \"{prefix}\")) }"
+    )
+    EXTRA_FIELDS: ClassVar[list[pa.Field]] = [
+        *IMAGE_FIELDS,
+        pa.field("text_language", pa.string()),
+        pa.field("object_id", pa.string()),
+        pa.field("view", pa.string()),
+        pa.field("is_additional_image", pa.bool_()),
+        pa.field("accession_number", pa.string()),
+        pa.field("object_date", pa.string()),
+        pa.field("medium", pa.string()),
+        pa.field("dimensions", pa.string()),
+    ]
+
+    def __init__(self, config: GettyMuseumCachedDatasetConfig) -> None:
+        super().__init__(config)
+        self.urls = IIIFImageUrls(config.max_size)
+
+    @property
+    def objects_path(self) -> Path:
+        return self.download_extract_cache_dir / self.config.objects_file
+
+    def query_objects(self) -> str:
+        query = self.OBJECTS_QUERY.replace("{prefix}", self.config.manifest_prefix)
+        response = self.session.get(
+            self.config.api_url, params={"query": query}, headers={"Accept": "text/csv"},
+            timeout=self.config.sparql_timeout,
+        )
+        response.raise_for_status()
+        return response.text
+
+    @functools.cached_property
+    def manifests(self) -> list[str]:
+        if not self.objects_path.is_file():
+            text = self.call(self.query_objects)
+            self.objects_path.parent.mkdir(parents=True, exist_ok=True)
+            partial = self.objects_path.with_suffix(".partial")
+            partial.write_text(text, encoding="utf-8")
+            partial.replace(self.objects_path)
+
+        with self.objects_path.open(encoding="utf-8", newline="") as handle:
+            return sorted({row["man"] for row in csv.DictReader(handle) if row.get("man")})
+
+    @functools.cached_property
+    def unit_manifests(self) -> dict[str, list[str]]:
+        manifests, size = self.manifests, self.config.objects_per_unit
+        return {f"objects_{start:06d}": manifests[start:start + size] for start in range(0, len(manifests), size)}
+
+    def units(self) -> Iterable[str]:
+        return list(self.unit_manifests)
+
+    def request(self, unit: str, cursor: str | None) -> tuple[list[Any], str | None]:
+        manifests = self.unit_manifests[unit]
+        index = int(cursor or 0)
+        following = index + 1
+        next_cursor = str(following) if following < len(manifests) else None
+        response = self.session.get(manifests[index], timeout=self.config.request_timeout)
+        if response.status_code == 404:
+            return [], next_cursor
+
+        response.raise_for_status()
+        return [response.json()], next_cursor
+
+    @staticmethod
+    def english(value: Mapping[str, Any] | None) -> str | None:
+        texts = (value or {}).get("en") or (value or {}).get("none") or []
+        return clean_text(texts[0]) if texts else None
+
+    def fields(self, manifest: Mapping[str, Any]) -> dict[str, str | None]:
+        return {
+            self.english(entry.get("label")) or "": self.english(entry.get("value"))
+            for entry in manifest.get("metadata") or []
+        }
+
+    @staticmethod
+    def service_id(canvas: Mapping[str, Any]) -> str | None:
+        for page in canvas.get("items") or []:
+            for annotation in page.get("items") or []:
+                for service in (annotation.get("body") or {}).get("service") or []:
+                    if service.get("id"):
+                        return service["id"]
+
+        return None
+
+    @staticmethod
+    def first_id(entries: list[Mapping[str, Any]] | None) -> str | None:
+        return next((entry["id"] for entry in entries or [] if entry.get("id")), None)
+
+    def rows_from_record(self, record: Any) -> Iterable[dict[str, Any]]:
+        fields = self.fields(record)
+        canvases = record.get("items") or []
+        if not self.config.include_additional_images:
+            canvases = canvases[:1]
+
+        object_url = self.first_id(record.get("seeAlso"))
+        for index, canvas in enumerate(canvases):
+            service = self.service_id(canvas)
+            if canvas.get("rights") != self.CC0 or service is None:
+                continue
+
+            width, height = canvas.get("width"), canvas.get("height")
+            yield {
+                "id": service.rstrip("/").rsplit("/", 1)[1],
+                "license": License.CC0,
+                "license_raw": canvas["rights"],
+                "creator": fields.get("Artist/Maker"),
+                "source_url": self.first_id(record.get("homepage")) or object_url,
+                "title": fields.get("Title") or self.english(record.get("label")),
+                "description": None,
+                "image_url": self.urls.url(service, width, height),
+                "width": width,
+                "height": height,
+                "text_language": "en",
+                "object_id": object_url.rstrip("/").rsplit("/", 1)[1] if object_url else None,
+                "view": self.english(canvas.get("label")),
+                "is_additional_image": index > 0,
+                "accession_number": fields.get("Accession Number"),
+                "object_date": fields.get("Date"),
+                "medium": fields.get("Material"),
+                "dimensions": fields.get("Dimensions"),
+            }

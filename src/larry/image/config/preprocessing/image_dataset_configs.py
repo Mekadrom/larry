@@ -406,3 +406,16 @@ class FinnishNationalGalleryCachedDatasetConfig(FilteredMetadataCachedDatasetCon
 
     def extractor_configs(self) -> Sequence[tuple[str, ExtractorConfig]]:
         return []
+
+
+@dataclasses.dataclass(kw_only=True)
+class GettyMuseumCachedDatasetConfig(PagedApiCachedDatasetConfig, ImageDatasetConfig):
+    api_url: str = "https://data.getty.edu/museum/collection/sparql"
+    manifest_prefix: str = "https://media.getty.edu/iiif/manifest/3/"
+    objects_file: str = "getty-objects.csv"
+    metadata_file: str = "getty-images-filtered.parquet"
+
+    objects_per_unit: int = 1000
+    sparql_timeout: float = 600.0
+    max_size: int = 1024
+    include_additional_images: bool = False

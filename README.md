@@ -125,24 +125,23 @@ Pretrain, preprocessed (~2M images):
 
 Pretrain, downloading:
 
-| Dataset                          | Records    |
-|----------------------------------|------------|
-| Wikimedia Commons (PD/CC0)       | 27,518,191 |
-| Europeana (PD/CC0 rights subset) | 3,496,627  |
-| The Met Open Access              | 260,503    |
-| National Gallery of Art          | 64,026     |
-| Finnish National Gallery         | 55,111     |
-| Nationalmuseum Sweden            | 3,923      |
+| Dataset                                         | Records    |
+|-------------------------------------------------|------------|
+| Wikimedia Commons (PD/CC0)                      | 27,518,191 |
+| Europeana (PD/CC0 rights subset)                | 3,496,627  |
+| The Met Open Access                             | 260,503    |
+| National Gallery of Art                         | 64,026     |
+| Finnish National Gallery                        | 55,111     |
+| Nationalmuseum Sweden                           | 3,923      |
+| Getty Museum Open Content (objects, unfiltered) | 124,436    |
 
 Pretrain, planned (not yet vetted):
 
 - Library of Congress "Free to Use"
 - NOAA, USGS, etc. (government image data)
 - NYPL Public Domain Collections
-- Walters Art Museum
 - Yale Center for British Art / Yale University Art Gallery
 - Princeton University Art Museum
-- Getty Museum Open Content
 - US National Archives (NARA)
 - DVIDS (public domain subset)
 - NPS NPGallery, USFWS National Digital Library, USDA
@@ -152,6 +151,7 @@ Pretrain, planned (not yet vetted):
 
 Excluded:
 
+- Walters Art Museum - images are behind a Cloudflare bot challenge
 - Museums Victoria of Melbourne - API access limited to requests originating in Australia
 - Smithsonian Open Access, fishes
 - Europeana specimen collections (Naturalis, Royal Botanic Garden Edinburgh)

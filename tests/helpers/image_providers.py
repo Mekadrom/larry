@@ -22,6 +22,11 @@ class FakeResponse:
         assert isinstance(self.body, bytes)
         return self.body
 
+    @property
+    def text(self) -> str:
+        assert isinstance(self.body, str)
+        return self.body
+
     def json(self) -> Any:
         return self.body
 

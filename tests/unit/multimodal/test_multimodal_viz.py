@@ -6,7 +6,7 @@ import torch
 
 from larry.multimodal.config.training.trainer_configs import MultimodalVizConfig
 from larry.multimodal.data.dataloading.dataloading import PretrainingMultimodalCollator
-from larry.multimodal.model.multimodal_model import LarryMultimodalGenerator
+from larry.multimodal.model.multimodal_model import LarryMultimodalGenerator, VoiceProsody
 from larry.multimodal.training.multimodal_viz_callbacks import (
     ImageSynthesisVizCallback,
     MultimodalVizCallbacks,
@@ -154,6 +154,27 @@ def test_voice_callbacks_share_one_vocalizer_that_loads_on_first_use(
     assert sorted(loads) == sorted([str(tmp_path / "decoder"), str(tmp_path / "vocoder")])
     assert vocalization.waveform.dim() == 1 and vocalization.mels.dim() == 2
     assert vocalization.frame_seconds == TINY_VOCODER.hop_length / TINY_VOCODER.sample_rate
+
+
+def test_vocalizer_passes_the_predicted_contour_voicing_and_aperiodicity(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vocalizer = UnitVocalizer(_vocalizing_config(tmp_path), torch.device("cpu"))
+    generate, seen = vocalizer.decoder.generate, {}
+    monkeypatch.setattr(
+        vocalizer.decoder, "generate", lambda *a, **kw: seen.update(kw) or generate(*a, steps=kw["steps"]),
+    )
+    prosody = VoiceProsody(
+        voiced=torch.tensor([0.9, 0.2, 0.7, 0.6]),
+        contour=torch.tensor([1.5, -0.5, -1.0, 0.25]),
+        aperiodicity=torch.rand(4, 8),
+    )
+
+    vocalizer.audio(torch.tensor([1, 2]), prosody)
+
+    assert torch.equal(seen["contour"], prosody.contour[None])
+    assert torch.equal(seen["voiced"], torch.tensor([[1.0, 0.0, 1.0, 1.0]]))
+    assert torch.equal(seen["aperiodicity"], prosody.aperiodicity[None])
 
 
 def test_image_synthesis_samples_differ_by_seed(collator: PretrainingMultimodalCollator, tmp_path: Path) -> None:

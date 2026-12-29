@@ -141,11 +141,11 @@ class UnitVocalizer:
     def audio(self, units: torch.Tensor, prosody: VoiceProsody | None = None) -> Vocalization:
         generator = torch.Generator(device=self.device).manual_seed(self.config.seed)
         unit_ids = units.to(self.device)[None]
-        flat: dict[str, Any] = {}
+        predicted: dict[str, Any] = {}
         if prosody is not None:
             voiced = (prosody.voiced > 0.5).float()[None].to(self.device)
-            flat = {
-                "contour": torch.zeros_like(voiced),
+            predicted = {
+                "contour": prosody.contour.float()[None].to(self.device),
                 "voiced": voiced,
                 "aperiodicity": prosody.aperiodicity[None].to(self.device),
             }
@@ -156,7 +156,7 @@ class UnitVocalizer:
             None,
             steps=self.config.vocoder_steps,
             generator=generator,
-            **flat,
+            **predicted,
         )
         frames = int(mels.mel_lengths[0])
         return Vocalization(
