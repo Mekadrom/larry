@@ -138,3 +138,25 @@ def test_a_403_with_only_request_headers_is_not_blamed_on_a_token(
 
     with pytest.raises(ValueError, match="IP banned"):
         mapper.preprocess_example("https://www.artic.edu/iiif/2/x/full/843,/0/default.jpg")
+
+
+@pytest.mark.parametrize(("status", "reason"), [(404, "status 404"), (503, "status 503")])
+def test_a_dropped_row_logs_why_its_download_failed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: int, reason: str,
+) -> None:
+    mapper = _unauthenticated(tmp_path)
+    serve(mapper, monkeypatch, http_response(status))
+
+    assert mapper.preprocess_example("https://example.org/a.jpg") is None
+    assert f"({reason} after 2 attempts)" in caplog.text
+
+
+def test_a_rate_limited_request_logs_its_wait(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    mapper = _unauthenticated(tmp_path)
+    monkeypatch.setattr(url_mappers.time, "sleep", lambda _: None)
+    serve(mapper, monkeypatch, http_response(429), http_response())
+
+    assert mapper.preprocess_example("https://example.org/a.jpg") == b"payload"
+    assert "429 (attempt 1)" in caplog.text

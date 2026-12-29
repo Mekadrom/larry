@@ -68,6 +68,7 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
         cache_file_path = self.download_cache_dir / url_hash if self.download_cache_dir is not None else None
 
         content = None
+        failure = "no attempt"
         if cache_file_path is not None and cache_file_path.exists() and os.path.getsize(cache_file_path) > 0:
             self.log.info(f"cache hit for url: {example} at {str(cache_file_path)}")
             content = cache_file_path.read_bytes()
@@ -94,7 +95,8 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
                 headers = self.request_headers(example)
                 try:
                     response = session.get(example, timeout=self.config.timeout, headers=headers)
-                except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+                except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+                    failure = f"{type(e).__name__}"
                     self.log.warning(f"network error (attempt {attempt + 1}) for {example}", exc_info=True)
                     continue
 
@@ -111,12 +113,15 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
                         f"You have been IP banned from {urlparse(example).hostname} - preprocessing has been cancelled."
                     )
 
+                failure = f"status {response.status_code}"
                 # retryable technically, can be transient
                 if response.status_code == 404:
                     # not found - typical, can actually be retried because sometimes this is transient in my experience
                     continue
                 if response.status_code == 429:
-                    time.sleep(retry_after_seconds(response, default=60.0))
+                    wait = retry_after_seconds(response, default=60.0)
+                    self.log.warning(f"429 (attempt {attempt + 1}) for {example}; waiting {wait:.0f}s")
+                    time.sleep(wait)
                     continue
                 if 500 <= response.status_code < 600:
                     time.sleep(retry_after_seconds(response, default=0.0))
@@ -125,7 +130,8 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
                 if response.ok:
                     try:
                         self._validate_response(example, response)
-                    except Exception:
+                    except Exception as e:
+                        failure = f"invalid content ({type(e).__name__})"
                         self.log.warning(f"validation error (attempt {attempt + 1}) for {example}", exc_info=True)
                         continue
 
@@ -149,7 +155,7 @@ class UrlMapper[O, C: UrlMapperConfig = UrlMapperConfig](SingleColumnMapper[str 
             return self.extract_content(example, content)
 
         self.log.warning(
-            f"Failed to obtain content for url={example} - "
+            f"Failed to obtain content for url={example} ({failure} after {self.config.max_retries + 1} attempts) - "
             f"this row will contain a null for one of output_columns={self.config.output_columns}, "
             f"and nulls {'are' if self.config.filter_null_outputs else 'are not'} filtered out after mapping"
         )
