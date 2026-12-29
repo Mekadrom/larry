@@ -34,7 +34,10 @@ def _lazy_get_vae(key: str, device: torch.device) -> ImageVAE:
 
 
 def decode_rgb(content: bytes) -> torch.Tensor:
-    return decode_image(torch.frombuffer(bytearray(content), dtype=torch.uint8), mode=ImageReadMode.RGB)
+    with Image.open(io.BytesIO(content)) as image:
+        pixels = np.asarray(image.convert("RGB"))
+
+    return torch.from_numpy(pixels.copy()).permute(2, 0, 1)
 
 
 class UrlImageMapper(UrlMapper[EncodedImage, UrlImageMapperConfig]):
@@ -90,7 +93,7 @@ class ImageResizingMapper(SingleColumnMapper[EncodedImage | None, EncodedImage |
 
         try:
             image = decode_rgb(example["bytes"])
-        except RuntimeError:
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
             self.log.warning(f"could not decode the image from {example['path']}; dropping it", exc_info=True)
             return None
 
