@@ -1,0 +1,26 @@
+preprocessor:
+  provenance:
+    id_columns:
+      - id
+dataset:
+  type: NationalGalleryOfArtCachedDatasetConfig
+  download_extract_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/national_gallery_of_art-normalized/
+  cache_dir: /mnt/nasbro/hdd/archive/intermediates/normalized/image/national_gallery_of_art-normalized/
+pipeline:
+  download_image:
+    type: UrlImageMapperConfig
+    input_column: image_url
+    num_proc: 2
+    batch_size: 32
+    writer_batch_size: 32
+    busy_wait: 0.5
+    filter_null_outputs: true
+    download_cache_dir: /mnt/nasbro/hdd/archive/download_extract/normalized/image/national_gallery_of_art-normalized/images/
+  resize_images:
+    type: ImageResizingMapperConfig
+    batch_size: 64
+    filter_null_outputs: true
+    width: 512
+    height: 512
+    pad_to_equal: false
+    center_crop: false

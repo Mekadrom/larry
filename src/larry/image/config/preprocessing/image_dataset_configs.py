@@ -350,3 +350,59 @@ class MetMuseumCachedDatasetConfig(PagedApiCachedDatasetConfig, ImageDatasetConf
                 busy_wait=30.0,
             )),
         ]
+
+
+@dataclasses.dataclass(kw_only=True)
+class NationalGalleryOfArtCachedDatasetConfig(FilteredMetadataCachedDatasetConfig, ImageDatasetConfig):
+    data_base_url: str = "https://github.com/NationalGalleryOfArt/opendata/raw"
+    data_revision: str = "d9ec21b4df30a1a0bfbcba79bef8556493507694"
+    objects_file: str = "objects.csv"
+    images_file: str = "published_images.csv"
+    site_url: str = "https://www.nga.gov/collection/art-object-page"
+    metadata_file: str = "nga-images-filtered.parquet"
+
+    max_size: int = 1024
+    view_types: list[str] = dataclasses.field(default_factory=lambda: ["primary"])
+
+    def downloader_configs(self) -> Sequence[tuple[str, DownloaderConfig]]:
+        return [
+            ("SingleFileDownloader", SingleFileDownloaderConfig(
+                download_base_url=self.data_base_url,
+                download_path=f"{self.data_revision}/data/{file}",
+                output_file_name=file,
+                download_timeout=600,
+                max_retries=5,
+                busy_wait=30.0,
+            ))
+            for file in (self.objects_file, self.images_file)
+        ]
+
+    def extractor_configs(self) -> Sequence[tuple[str, ExtractorConfig]]:
+        return []
+
+
+@dataclasses.dataclass(kw_only=True)
+class FinnishNationalGalleryCachedDatasetConfig(FilteredMetadataCachedDatasetConfig, ImageDatasetConfig):
+    api_url: str = "https://kokoelma.kansallisgalleria.fi/api/v1"
+    media_url: str = "https://kokoelma.kansallisgalleria.fi"
+    site_url: str = "https://www.kansallisgalleria.fi/fi/object"
+    dump_file: str = "fng-objects.json.gz"
+    metadata_file: str = "fng-images-filtered.parquet"
+
+    image_width: int = 1000
+    licenses: list[str] = dataclasses.field(default_factory=lambda: ["CC0"])
+
+    def downloader_configs(self) -> Sequence[tuple[str, DownloaderConfig]]:
+        return [
+            ("SingleFileDownloader", SingleFileDownloaderConfig(
+                download_base_url=self.api_url,
+                download_path="objects",
+                output_file_name=self.dump_file,
+                download_timeout=600,
+                max_retries=5,
+                busy_wait=30.0,
+            )),
+        ]
+
+    def extractor_configs(self) -> Sequence[tuple[str, ExtractorConfig]]:
+        return []

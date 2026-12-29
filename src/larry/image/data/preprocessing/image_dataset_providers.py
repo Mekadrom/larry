@@ -30,9 +30,11 @@ from larry.common.data.term_matching import TermMatcher
 from larry.image.config.preprocessing.image_dataset_configs import (
     ArtInstituteOfChicagoCachedDatasetConfig,
     EuropeanaCachedDatasetConfig,
+    FinnishNationalGalleryCachedDatasetConfig,
     GoogleDOCCIMediaCachedDatasetConfig,
     MetMuseumCachedDatasetConfig,
     NASAImageLibraryCachedDatasetConfig,
+    NationalGalleryOfArtCachedDatasetConfig,
     RijksmuseumCachedDatasetConfig,
     SmithsonianOpenAccessCachedDatasetConfig,
     SMKCachedDatasetConfig,
@@ -1280,3 +1282,175 @@ class MetMuseumCachedDatasetProvider(PagedApiCachedDatasetProvider[MetMuseumCach
                 "credit_line": record.get("creditLine") or None,
                 "tags": tags,
             }
+
+
+def localized(
+        value: Mapping[str, Any] | None, languages: tuple[str, ...] = ("en", "fi", "sv"),
+) -> tuple[str | None, str | None]:
+    for language in languages:
+        text = (value or {}).get(language)
+        if text:
+            return text, language
+
+    return None, None
+
+
+class NationalGalleryOfArtCachedDatasetProvider(
+    FilteredMetadataCachedDatasetProvider[NationalGalleryOfArtCachedDatasetConfig]
+):
+    EXTRA_FIELDS: ClassVar[list[pa.Field]] = [
+        *IMAGE_FIELDS,
+        pa.field("object_id", pa.int64()),
+        pa.field("view_type", pa.string()),
+        pa.field("sequence", pa.int32()),
+        pa.field("display_date", pa.string()),
+        pa.field("medium", pa.string()),
+        pa.field("classification", pa.string()),
+        pa.field("credit_line", pa.string()),
+    ]
+
+    def __init__(self, config: NationalGalleryOfArtCachedDatasetConfig) -> None:
+        super().__init__(config)
+        self.urls = IIIFImageUrls(config.max_size, full_size=None)
+
+    def units(self) -> Iterable[str]:
+        return ["images"]
+
+    def read_csv(self, file: str) -> Iterator[dict[str, str]]:
+        csv.field_size_limit(2 ** 31 - 1)
+        with open(self.download_extract_cache_dir / file, newline="", encoding="utf-8") as handle:
+            yield from csv.DictReader(handle)
+
+    def objects(self) -> dict[str, dict[str, str]]:
+        return {row["objectid"]: row for row in self.read_csv(self.config.objects_file)}
+
+    @staticmethod
+    def dimension(value: str | None) -> int | None:
+        return int(float(value)) if value else None
+
+    def records(self, image: dict[str, str], objects: Mapping[str, dict[str, str]]) -> Iterator[dict[str, Any]]:
+        if image.get("openaccess") != "1" or image.get("viewtype") not in self.config.view_types:
+            return
+
+        artwork = objects.get(image.get("depictstmsobjectid") or "")
+        if artwork is None or not image.get("iiifurl"):
+            return
+
+        width, height = self.dimension(image.get("width")), self.dimension(image.get("height"))
+        yield {
+            "id": image["uuid"],
+            "license": License.CC0,
+            "license_raw": "openaccess",
+            "creator": artwork.get("attribution") or None,
+            "source_url": f"{self.config.site_url}.{artwork['objectid']}.html",
+            "title": artwork.get("title") or None,
+            "description": None,
+            "image_url": self.urls.url(image["iiifurl"], width, height),
+            "width": width,
+            "height": height,
+            "object_id": int(artwork["objectid"]),
+            "view_type": image.get("viewtype"),
+            "sequence": self.dimension(image.get("sequence")),
+            "display_date": artwork.get("displaydate") or None,
+            "medium": artwork.get("medium") or None,
+            "classification": artwork.get("classification") or None,
+            "credit_line": artwork.get("creditline") or None,
+        }
+
+    def rows(self, unit: str) -> Iterator[dict[str, Any]]:
+        objects = self.objects()
+        for image in self.read_csv(self.config.images_file):
+            yield from self.records(image, objects)
+
+
+class FinnishNationalGalleryCachedDatasetProvider(
+    FilteredMetadataCachedDatasetProvider[FinnishNationalGalleryCachedDatasetConfig]
+):
+    LICENSES: ClassVar[dict[str, License]] = {"CC0": License.CC0}
+    EXTRA_FIELDS: ClassVar[list[pa.Field]] = [
+        *IMAGE_FIELDS,
+        pa.field("object_id", pa.int64()),
+        pa.field("inventory_number", pa.string()),
+        pa.field("category", pa.string()),
+        pa.field("organisation", pa.string()),
+        pa.field("year_from", pa.int32()),
+        pa.field("year_to", pa.int32()),
+        pa.field("text_language", pa.string()),
+        pa.field("photographer", pa.string()),
+        pa.field("keywords", pa.list_(pa.string())),
+        pa.field("materials", pa.list_(pa.string())),
+        pa.field("classifications", pa.list_(pa.string())),
+    ]
+
+    def __init__(self, config: FinnishNationalGalleryCachedDatasetConfig) -> None:
+        super().__init__(config)
+        self.require_canonical_licenses(config.licenses, self.LICENSES)
+
+    @property
+    def dump_path(self) -> Path:
+        return self.download_extract_cache_dir / self.config.dump_file
+
+    def units(self) -> Iterable[str]:
+        return ["objects"]
+
+    def artworks(self) -> list[dict[str, Any]]:
+        data = self.dump_path.read_bytes()
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+
+        return json.loads(data)
+
+    def image_path(self, widths: Mapping[str, str]) -> str:
+        sizes = sorted(int(width) for width in widths)
+        width = next((size for size in sizes if size >= self.config.image_width), sizes[-1])
+        return widths[str(width)]
+
+    @staticmethod
+    def names(people: list[dict[str, Any]] | None) -> str | None:
+        names = [
+            " ".join(part for part in (person.get("firstName"), person.get("familyName")) if part)
+            for person in people or []
+        ]
+        return "; ".join(name for name in names if name) or None
+
+    @staticmethod
+    def texts(values: list[Mapping[str, Any]] | None) -> list[str]:
+        return [text for text, _ in (localized(value) for value in values or []) if text]
+
+    def records(self, artwork: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        title, language = localized(artwork.get("title"))
+        description, _ = localized(artwork.get("description"))
+        category, _ = localized(artwork.get("category"))
+        for media in artwork.get("multimedia") or []:
+            license_raw = media.get("license")
+            if license_raw not in self.config.licenses or not media.get("jpg"):
+                continue
+
+            yield {
+                "id": str(media["id"]),
+                "license": self.LICENSES[license_raw],
+                "license_raw": license_raw,
+                "creator": self.names(artwork.get("people")),
+                "source_url": f"{self.config.site_url}/{artwork['objectId']}",
+                "title": title,
+                "description": description,
+                "image_url": f"{self.config.media_url}{self.image_path(media['jpg'])}",
+                "width": media.get("width"),
+                "height": media.get("height"),
+                "object_id": int(artwork["objectId"]),
+                "inventory_number": artwork.get("inventoryNumber"),
+                "category": category,
+                "organisation": artwork.get("responsibleOrganisation"),
+                "year_from": artwork.get("yearFrom"),
+                "year_to": artwork.get("yearTo"),
+                "text_language": language,
+                "photographer": media.get("photographer_name"),
+                "keywords": self.texts(artwork.get("keywords")),
+                "materials": self.texts(artwork.get("materials")),
+                "classifications": self.texts(artwork.get("classifications")),
+            }
+
+    def rows(self, unit: str) -> Iterator[dict[str, Any]]:
+        for artwork in self.artworks():
+            yield from self.records(artwork)
+
