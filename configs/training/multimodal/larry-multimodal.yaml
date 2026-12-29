@@ -21,6 +21,7 @@ model:
     max_seq_len: 2048
     n_layers: 2
   recurrent_trunk_config:
+    gradient_checkpointing: true
     d_model: 1024
     max_seq_len: 2048
     n_layers: 4
