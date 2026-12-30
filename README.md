@@ -102,17 +102,20 @@ criteria for TTS and/or ASR. Total is ~40,252.8 hours of training data and ~206.
 All image data will be filtered by per-image licenses where necessary. Totals are images after preprocessing; the
 in-progress sources show the records left after license filtering, before images are downloaded.
 
-Pretrain, preprocessed (~2M images):
+Pretrain, preprocessed (~2,355,586 images):
 
 | Dataset                                         | Images  |
 |-------------------------------------------------|---------|
 | Rijksmuseum                                     | 699,805 |
 | Smithsonian Open Access (CC0), insects          | 330,523 |
+| The Met Open Access                             | 260,503 |
 | Smithsonian Open Access (CC0), invertebrates    | 241,936 |
 | Smithsonian Open Access (CC0), museums          | 192,530 |
 | Smithsonian Open Access (CC0), paleobiology     | 142,470 |
 | Te Papa                                         | 85,283  |
+| National Gallery of Art                         | 64,026  |
 | Art Institute of Chicago                        | 56,841  |
+| Finnish National Gallery                        | 55,111  |
 | COCO 2017                                       | 41,919  |
 | Cleveland CC0 print images                      | 40,642  |
 | National Gallery of Denmark (SMK)               | 39,498  |
@@ -122,6 +125,7 @@ Pretrain, preprocessed (~2M images):
 | Smithsonian Open Access (CC0), education        | 12,205  |
 | Smithsonian Open Access (CC0), herpetology      | 8,513   |
 | Smithsonian Open Access (CC0), archives         | 8,295   |
+| Nationalmuseum Sweden                           | 3,923   |
 
 Pretrain, downloading:
 
@@ -129,12 +133,8 @@ Pretrain, downloading:
 |-------------------------------------------------|------------|
 | Wikimedia Commons (PD/CC0)                      | 27,518,191 |
 | Europeana (PD/CC0 rights subset)                | 3,496,627  |
-| The Met Open Access                             | 260,503    |
-| National Gallery of Art                         | 64,026     |
-| Finnish National Gallery                        | 55,111     |
-| Nationalmuseum Sweden                           | 3,923      |
-| Getty Museum Open Content (objects, unfiltered) | 124,436    |
 | Paris Musées (CC0 images)                       | 254,314    |
+| Getty Museum Open Content (objects, unfiltered) | 124,436    |
 
 Pretrain, planned (not yet vetted):
 
