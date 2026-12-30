@@ -53,8 +53,9 @@ def _provider(
         if url == SPARQL:
             return FakeResponse(_listing([*manifests, next(iter(manifests))]))
 
-        body = manifests[url.rsplit("/", 1)[1]]
-        return FakeResponse(body, 404 if body is None else 200)
+        name = url.rsplit("/", 1)[1]
+        body = manifests[name]
+        return FakeResponse(body, (410 if name == "gone" else 404) if body is None else 200)
 
     return api_provider(
         GettyMuseumCachedDatasetProvider, GettyMuseumCachedDatasetConfig, tmp_path, respond,
@@ -129,3 +130,12 @@ def test_only_the_first_canvas_is_kept_unless_additional_images_are_enabled(tmp_
     provider, _ = _provider(tmp_path, manifests)
 
     assert [r["id"] for r in metadata_rows(provider)] == ["img-a-0"]
+
+
+def test_missing_and_withdrawn_manifests_are_skipped(tmp_path: Path) -> None:
+    provider, session = _provider(tmp_path, {"a": None, "b": _object("b", CC0), "gone": None})
+
+    rows = metadata_rows(provider)
+
+    assert len(session.urls) == 4
+    assert [r["id"] for r in rows] == ["img-b-0"]

@@ -1519,7 +1519,7 @@ class GettyMuseumCachedDatasetProvider(PagedApiCachedDatasetProvider[GettyMuseum
         following = index + 1
         next_cursor = str(following) if following < len(manifests) else None
         response = self.session.get(manifests[index], timeout=self.config.request_timeout)
-        if response.status_code == 404:
+        if response.status_code in (404, 410):
             return [], next_cursor
 
         response.raise_for_status()
