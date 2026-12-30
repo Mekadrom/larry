@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
@@ -1586,6 +1587,10 @@ class GettyMuseumCachedDatasetProvider(PagedApiCachedDatasetProvider[GettyMuseum
             }
 
 
+class ParisMuseesQueryError(ValueError):
+    ...
+
+
 class ParisMuseesCachedDatasetProvider(PagedApiCachedDatasetProvider[ParisMuseesCachedDatasetConfig]):
     FREE_IMAGE: ClassVar[str] = '{field: "field_visuels.entity.field_image_libre", value: "1"}'
     ARTWORK: ClassVar[str] = '{field: "type", value: "oeuvre"}'
@@ -1614,10 +1619,18 @@ class ParisMuseesCachedDatasetProvider(PagedApiCachedDatasetProvider[ParisMusees
 
         response.raise_for_status()
         body = response.json()
+        result = (body.get("data") or {}).get("nodeQuery")
         if body.get("errors"):
-            raise ValueError(f"GraphQL errors: {body['errors']}")
+            message = json.dumps(body["errors"], ensure_ascii=False)[:500]
+            if result is None:
+                raise ParisMuseesQueryError(message)
 
-        return body["data"]["nodeQuery"]
+            self.log.warning(f"GraphQL errors alongside data; using the data: {message}")
+
+        if result is None:
+            raise ParisMuseesQueryError("no nodeQuery in the response")
+
+        return result
 
     def node_query(self, conditions: list[str], limit: int, offset: int, sort: str, fields: str) -> str:
         return (
@@ -1651,8 +1664,31 @@ class ParisMuseesCachedDatasetProvider(PagedApiCachedDatasetProvider[ParisMusees
             f'{{field: "nid", value: "{start + self.config.nids_per_unit}", operator: SMALLER_THAN}}',
         ]
         offset, limit = int(cursor or 0), self.config.page_size
-        entities = self.graphql(self.node_query(conditions, limit, offset, "ASC", self.FIELDS))["entities"]
+        try:
+            entities = self.graphql(self.node_query(conditions, limit, offset, "ASC", self.FIELDS))["entities"]
+        except ParisMuseesQueryError as e:
+            self.log.warning(f"{unit} offset {offset}: {e}; fetching the page one record at a time")
+            entities = self.single_records(unit, conditions, offset, limit)
+
         return entities, str(offset + limit) if len(entities) == limit else None
+
+    def single_records(self, unit: str, conditions: list[str], offset: int, limit: int) -> list[Any]:
+        entities: list[Any] = []
+        for index in range(offset, offset + limit):
+            time.sleep(self.config.min_request_interval)
+            try:
+                found = self.graphql(self.node_query(conditions, 1, index, "ASC", self.FIELDS))["entities"]
+            except ParisMuseesQueryError as e:
+                self.log.warning(f"{unit} offset {index}: skipping the record ({e})")
+                entities.append(None)
+                continue
+
+            if not found:
+                break
+
+            entities.extend(found)
+
+        return entities
 
     @staticmethod
     def labels(values: list[Mapping[str, Any]] | Mapping[str, Any] | None) -> list[str]:

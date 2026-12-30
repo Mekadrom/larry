@@ -104,12 +104,36 @@ def test_a_403_stops_the_download_without_retrying(tmp_path: Path) -> None:
     assert len(session.calls) == 1
 
 
-def test_graphql_errors_are_retried(tmp_path: Path) -> None:
-    error = FakeResponse({"errors": [{"message": "boom"}]})
-    provider, session = _provider(tmp_path, [error, {"entities": [_artwork(101, _image(1))]}])
+def test_a_failing_page_is_refetched_one_record_at_a_time_and_bad_records_are_skipped(tmp_path: Path) -> None:
+    error = FakeResponse({"errors": [{"message": "boom"}], "data": {"nodeQuery": None}})
+    pages = [error, {"entities": [_artwork(101, _image(1))]}, error, {"entities": []}]
+    provider, session = _provider(tmp_path, pages)
+
+    rows = list(provider.rows("nids_00000100"))
+
+    queries = _queries(session)
+    assert [r["id"] for r in rows] == ["1"]
+    assert "limit: 2, offset: 0" in queries[0]
+    assert "limit: 1, offset: 0" in queries[1] and "limit: 1, offset: 1" in queries[2]
+    assert "limit: 2, offset: 2" in queries[3] and len(queries) == 4
+
+
+def test_errors_returned_alongside_data_keep_the_data(tmp_path: Path) -> None:
+    partial = FakeResponse({"errors": [{"message": "one field"}], "data": {"nodeQuery": {
+        "entities": [None, _artwork(101, _image(1))],
+    }}})
+    provider, session = _provider(tmp_path, [partial, {"entities": []}])
 
     assert [r["id"] for r in provider.rows("nids_00000100")] == ["1"]
     assert len(session.calls) == 2
+
+
+def test_a_record_page_that_runs_out_stops_the_unit(tmp_path: Path) -> None:
+    error = FakeResponse({"errors": [{"message": "boom"}]})
+    provider, session = _provider(tmp_path, [error, {"entities": [_artwork(101, _image(1))]}, {"entities": []}])
+
+    assert [r["id"] for r in provider.rows("nids_00000100")] == ["1"]
+    assert len(session.calls) == 3
 
 
 def test_metadata_is_written_from_every_unit(tmp_path: Path) -> None:
