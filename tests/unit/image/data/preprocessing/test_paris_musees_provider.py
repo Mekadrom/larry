@@ -117,3 +117,11 @@ def test_metadata_is_written_from_every_unit(tmp_path: Path) -> None:
     provider, _ = _provider(tmp_path, pages)
 
     assert [r["id"] for r in metadata_rows(provider)] == ["1"]
+
+
+def test_null_artworks_are_skipped_but_still_count_toward_a_full_page(tmp_path: Path) -> None:
+    pages = [{"entities": [None, _artwork(101, _image(1))]}, {"entities": [_artwork(102, _image(2))]}]
+    provider, session = _provider(tmp_path, pages)
+
+    assert [r["id"] for r in provider.rows("nids_00000100")] == ["1", "2"]
+    assert len(session.calls) == 2

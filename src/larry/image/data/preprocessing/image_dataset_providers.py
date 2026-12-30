@@ -1660,6 +1660,9 @@ class ParisMuseesCachedDatasetProvider(PagedApiCachedDatasetProvider[ParisMusees
         return [label for entry in entries if (label := ((entry or {}).get("entity") or {}).get("entityLabel"))]
 
     def rows_from_record(self, record: Any) -> Iterable[dict[str, Any]]:
+        if not record:
+            return
+
         entities = [(visual or {}).get("entity") or {} for visual in record.get("fieldVisuels") or []]
         images = [image for image in entities if image.get("fieldImageLibre") and image.get("publicUrl")]
         if not self.config.include_additional_images:
