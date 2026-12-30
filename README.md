@@ -134,6 +134,7 @@ Pretrain, downloading:
 | Finnish National Gallery                        | 55,111     |
 | Nationalmuseum Sweden                           | 3,923      |
 | Getty Museum Open Content (objects, unfiltered) | 124,436    |
+| Paris Musées (CC0 images)                       | 254,314    |
 
 Pretrain, planned (not yet vetted):
 

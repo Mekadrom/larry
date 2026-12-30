@@ -36,6 +36,7 @@ from larry.image.config.preprocessing.image_dataset_configs import (
     MetMuseumCachedDatasetConfig,
     NASAImageLibraryCachedDatasetConfig,
     NationalGalleryOfArtCachedDatasetConfig,
+    ParisMuseesCachedDatasetConfig,
     RijksmuseumCachedDatasetConfig,
     SmithsonianOpenAccessCachedDatasetConfig,
     SMKCachedDatasetConfig,
@@ -1582,4 +1583,105 @@ class GettyMuseumCachedDatasetProvider(PagedApiCachedDatasetProvider[GettyMuseum
                 "object_date": fields.get("Date"),
                 "medium": fields.get("Material"),
                 "dimensions": fields.get("Dimensions"),
+            }
+
+
+class ParisMuseesCachedDatasetProvider(PagedApiCachedDatasetProvider[ParisMuseesCachedDatasetConfig]):
+    FREE_IMAGE: ClassVar[str] = '{field: "field_visuels.entity.field_image_libre", value: "1"}'
+    ARTWORK: ClassVar[str] = '{field: "type", value: "oeuvre"}'
+    FIELDS: ClassVar[str] = (
+        "nid title absolutePath fieldOeuvreNumInventaire fieldMusee { entity { entityLabel } } "
+        "fieldOeuvreTypesObjet { entity { entityLabel } } "
+        "fieldVisuels { entity { ... on MediaImage { mid publicUrl fieldImageLibre fieldImageDroits } } }"
+    )
+    EXTRA_FIELDS: ClassVar[list[pa.Field]] = [
+        *IMAGE_FIELDS,
+        pa.field("text_language", pa.string()),
+        pa.field("object_id", pa.int64()),
+        pa.field("is_additional_image", pa.bool_()),
+        pa.field("inventory_number", pa.string()),
+        pa.field("museum", pa.string()),
+        pa.field("object_types", pa.list_(pa.string())),
+    ]
+
+    def graphql(self, query: str) -> Any:
+        response = self.session.post(
+            self.config.api_url, json={"query": query}, headers={"auth-token": self.api_key or ""},
+            timeout=self.config.request_timeout,
+        )
+        if response.status_code == 403:
+            raise RuntimeError("Paris Musées answered 403; stopping instead of retrying into an IP ban")
+
+        response.raise_for_status()
+        body = response.json()
+        if body.get("errors"):
+            raise ValueError(f"GraphQL errors: {body['errors']}")
+
+        return body["data"]["nodeQuery"]
+
+    def node_query(self, conditions: list[str], limit: int, offset: int, sort: str, fields: str) -> str:
+        return (
+            f"{{ nodeQuery(limit: {limit}, offset: {offset}, sort: [{{field: \"nid\", direction: {sort}}}], "
+            f"filter: {{conditions: [{', '.join(conditions)}]}}) {{ entities {{ ... on NodeOeuvre {{ {fields} }} }} }} }}"
+        )
+
+    @staticmethod
+    def unit_name(start: int) -> str:
+        return f"nids_{start:08d}"
+
+    @staticmethod
+    def unit_start(unit: str) -> int:
+        return int(unit.rsplit("_", 1)[1])
+
+    def max_nid(self) -> int:
+        query = self.node_query([self.ARTWORK], 1, 0, "DESC", "nid")
+        entities = self.call(lambda: self.graphql(query))["entities"]
+        return int(entities[0]["nid"]) if entities else -1
+
+    def units(self) -> Iterable[str]:
+        size = self.config.nids_per_unit
+        return [self.unit_name(start) for start in range(0, self.max_nid() + 1, size)]
+
+    def request(self, unit: str, cursor: str | None) -> tuple[list[Any], str | None]:
+        start = self.unit_start(unit)
+        conditions = [
+            self.ARTWORK,
+            self.FREE_IMAGE,
+            f'{{field: "nid", value: "{start}", operator: GREATER_THAN_OR_EQUAL}}',
+            f'{{field: "nid", value: "{start + self.config.nids_per_unit}", operator: SMALLER_THAN}}',
+        ]
+        offset, limit = int(cursor or 0), self.config.page_size
+        entities = self.graphql(self.node_query(conditions, limit, offset, "ASC", self.FIELDS))["entities"]
+        return entities, str(offset + limit) if len(entities) == limit else None
+
+    @staticmethod
+    def labels(values: list[Mapping[str, Any]] | Mapping[str, Any] | None) -> list[str]:
+        entries = [values] if isinstance(values, Mapping) else values or []
+        return [label for entry in entries if (label := ((entry or {}).get("entity") or {}).get("entityLabel"))]
+
+    def rows_from_record(self, record: Any) -> Iterable[dict[str, Any]]:
+        entities = [(visual or {}).get("entity") or {} for visual in record.get("fieldVisuels") or []]
+        images = [image for image in entities if image.get("fieldImageLibre") and image.get("publicUrl")]
+        if not self.config.include_additional_images:
+            images = images[:1]
+
+        museums = self.labels(record.get("fieldMusee"))
+        for index, image in enumerate(images):
+            yield {
+                "id": str(image["mid"]),
+                "license": License.CC0,
+                "license_raw": image.get("fieldImageDroits") or "fieldImageLibre",
+                "creator": None,
+                "source_url": record.get("absolutePath"),
+                "title": clean_text(record.get("title")),
+                "description": None,
+                "image_url": image["publicUrl"],
+                "width": None,
+                "height": None,
+                "text_language": "fr",
+                "object_id": int(record["nid"]),
+                "is_additional_image": index > 0,
+                "inventory_number": record.get("fieldOeuvreNumInventaire") or None,
+                "museum": museums[0] if museums else None,
+                "object_types": self.labels(record.get("fieldOeuvreTypesObjet")),
             }

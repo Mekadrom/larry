@@ -419,3 +419,16 @@ class GettyMuseumCachedDatasetConfig(PagedApiCachedDatasetConfig, ImageDatasetCo
     sparql_timeout: float = 600.0
     max_size: int = 1024
     include_additional_images: bool = False
+
+
+@dataclasses.dataclass(kw_only=True)
+class ParisMuseesCachedDatasetConfig(PagedApiCachedDatasetConfig, ImageDatasetConfig):
+    api_url: str = "https://apicollections.parismusees.paris.fr/graphql"
+    api_key_env_var: str | None = "PARIS_MUSEES_API_KEY"
+    api_key_file: str | None = "~/.config/larry/paris_musees_api_key"
+    metadata_file: str = "paris-musees-images-filtered.parquet"
+
+    page_size: int = 50
+    min_request_interval: float = 5.0
+    nids_per_unit: int = 10_000
+    include_additional_images: bool = False
