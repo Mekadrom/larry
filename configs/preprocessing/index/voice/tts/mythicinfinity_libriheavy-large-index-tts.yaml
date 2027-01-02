@@ -9,7 +9,6 @@ dataset:
     train: train
   source_path: mythicinfinity/libriheavy
   source_name: large
-  source_cache_dir: /home/zadar/.cache/larry/intermediates/index/voice/tts/mythicinfinity_libriheavy-large-index-tts/
   cache_dir: /home/zadar/.cache/larry/intermediates/index/voice/tts/mythicinfinity_libriheavy-large-index-tts/
 pipeline:
   skip_audio_decoding:

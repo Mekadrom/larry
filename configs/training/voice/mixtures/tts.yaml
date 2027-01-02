@@ -41,7 +41,6 @@ trainer:
       libriheavy-large-index:
         index_path: /home/zadar/.cache/larry/datasets/index/voice/tts/mythicinfinity_libriheavy-large-index-tts/
         source_path: mythicinfinity/libriheavy
-        source_cache_dir: /home/zadar/.cache/larry/intermediates/index/voice/tts/mythicinfinity_libriheavy-large-index-tts/
         source_name: large
         source_split: train
         weight: 0.63
